@@ -80,15 +80,15 @@ function detectWalls(img, area, pixelsPerFoot) {
 
   let mask = new Uint8Array(w * h);
   for (let i = 0; i < mask.length; i++) {
-    mask[i] = (px[i * 4] * 0.3 + px[i * 4 + 1] * 0.59 + px[i * 4 + 2] * 0.11) < 170 ? 1 : 0;
+    mask[i] = (px[i * 4] * 0.3 + px[i * 4 + 1] * 0.59 + px[i * 4 + 2] * 0.11) < 215 ? 1 : 0;      // include gray-shaded walls
   }
   const ink = mask;
   const join = Math.max(1, Math.round(ppf * 0.3));   // fill between double lines
   mask = morph(morph(mask, w, h, join, true), w, h, join, false);
-  const thin = Math.max(1, Math.round(ppf * 0.1));   // drop single thin lines
+  const thin = Math.max(1, Math.round(ppf * 0.05));  // drop hairlines
   mask = morph(morph(mask, w, h, thin, false), w, h, thin, true);
 
-  const minLen = ppf * 3, maxThick = ppf * 2;
+  const minLen = ppf * 1.75, maxThick = ppf * 2; // closet and chase walls are short
   // Lettering also merges into long blobs, but unlike a wall it has no
   // nearly unbroken line running along it
   const solid = (s, horizontal) => {

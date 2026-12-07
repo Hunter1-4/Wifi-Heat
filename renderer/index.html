@@ -24,7 +24,7 @@
     <button class="tb-btn" id="btn-gen-heatmap">🔥 Generate</button>
     <button class="tb-btn" id="btn-clear-heatmap">✕ Clear Map</button>
     <div class="tb-sep"></div>
-    <button class="tb-btn" id="btn-export-png">🖼 Export PNG</button>
+    <button class="tb-btn" id="btn-export-pdf">📄 Export PDF</button>
     <button class="tb-btn" id="btn-print">🖨 Print</button>
     <div class="tb-sep"></div>
     <button class="tb-btn" id="btn-save-project">💾 Save</button>
@@ -49,6 +49,8 @@
         <button class="tool-btn active" data-tool="pan">✋ Pan <span class="t-key">V</span></button>
         <button class="tool-btn survey-only" data-tool="measure">📶 Enter Reading <span class="t-key">M</span></button>
         <button class="tool-btn" data-tool="placeap">📡 Place AP <span class="t-key">A</span></button>
+        <div class="form-label" style="margin:4px 0 2px">AP to place:</div>
+        <select id="place-model" class="tb-select" style="width:100%;margin-bottom:6px"></select>
         <button class="tool-btn" data-tool="ruler">📐 Measure <span class="t-key">D</span></button>
         <button class="tool-btn" data-tool="erase">🗑 Erase <span class="t-key">E</span></button>
       </div>
@@ -81,6 +83,10 @@
           <input type="checkbox" id="layer-grid" checked>
           <label for="layer-grid">Grid</label>
         </div>
+        <div class="layer-row" style="padding-left:20px">
+          <input type="checkbox" id="export-grid" checked>
+          <label for="export-grid">Include grid in PDF</label>
+        </div>
         <div class="layer-row">
           <input type="checkbox" id="layer-heatmap" checked>
           <label for="layer-heatmap">Heat Map</label>
@@ -89,6 +95,23 @@
         <div class="layer-row">
           <input type="checkbox" id="layer-points" checked>
           <label for="layer-points">Measure Points</label>
+        </div>
+      </div>
+
+      <div class="panel-section">
+        <div class="panel-title">Logo / Watermark</div>
+        <button class="btn-primary full" id="btn-logo">Choose Logo…</button>
+        <div id="logo-options" style="display:none">
+          <select id="logo-position" class="tb-select" style="width:100%;margin-top:6px">
+            <option value="br">Bottom right</option>
+            <option value="bl">Bottom left</option>
+            <option value="tr">Top right</option>
+            <option value="tl">Top left</option>
+            <option value="center">Center watermark</option>
+          </select>
+          <div class="layer-row"><label for="logo-size">Size</label><input type="range" id="logo-size" min="5" max="80" value="20"></div>
+          <div class="layer-row"><label for="logo-opacity">Strength</label><input type="range" id="logo-opacity" min="5" max="100" value="100"></div>
+          <button class="btn-ghost full mt4" id="btn-logo-remove">Remove Logo</button>
         </div>
       </div>
 
@@ -119,6 +142,7 @@
       <canvas id="canvas-walls"   class="cv"></canvas>
       <canvas id="canvas-grid"    class="cv"></canvas>
       <canvas id="canvas-points"  class="cv"></canvas>
+      <canvas id="canvas-logo"    class="cv"></canvas>
       <canvas id="canvas-ui"      class="cv"></canvas>
       <div class="scrollbar" id="scroll-x"><div class="scroll-thumb"></div></div>
       <div class="scrollbar" id="scroll-y"><div class="scroll-thumb"></div></div>

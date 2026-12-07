@@ -38,7 +38,7 @@ function buildMenu() {
         { label: 'Open Project…',    accelerator: 'CmdOrCtrl+Shift+O', click: () => mainWindow.webContents.send('menu:openProject') },
         { label: 'Save Project',     accelerator: 'CmdOrCtrl+S', click: () => mainWindow.webContents.send('menu:saveProject') },
         { type: 'separator' },
-        { label: 'Export PNG…',      accelerator: 'CmdOrCtrl+E', click: () => mainWindow.webContents.send('menu:exportPNG') },
+        { label: 'Export PDF…',      accelerator: 'CmdOrCtrl+E', click: () => mainWindow.webContents.send('menu:exportPDF') },
         { label: 'Print…',           accelerator: 'CmdOrCtrl+P', click: () => mainWindow.webContents.send('menu:print') },
         { type: 'separator' },
         { label: 'Quit', accelerator: 'CmdOrCtrl+Q', click: () => app.quit() },
@@ -133,15 +133,19 @@ ipcMain.handle('dialog:openProject', async () => {
   }
 });
 
-ipcMain.handle('dialog:exportPNG', async (event, dataUrl) => {
+ipcMain.handle('dialog:exportPDF', async (event, bytes) => {
   const result = await dialog.showSaveDialog(mainWindow, {
-    title: 'Export PNG',
-    defaultPath: 'wifi-heatmap.png',
-    filters: [{ name: 'PNG Image', extensions: ['png'] }]
+    title: 'Export PDF',
+    defaultPath: 'wifi-heatmap.pdf',
+    filters: [{ name: 'PDF Document', extensions: ['pdf'] }]
   });
   if (result.canceled) return false;
-  const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
-  fs.writeFileSync(result.filePath, Buffer.from(base64, 'base64'));
+  try {
+    fs.writeFileSync(result.filePath, Buffer.from(bytes));
+  } catch (e) {
+    dialog.showErrorBox('Export failed', e.message + '\n\nIs the PDF open in another program?');
+    return false;
+  }
   return true;
 });
 

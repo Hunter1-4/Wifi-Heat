@@ -143,7 +143,7 @@ const state = {
 
 const cv = {
   floor:   null, heatmap: null, walls: null,
-  grid:    null, points:  null, ui:    null,
+  grid:    null, points:  null, logo:  null, ui: null,
 };
 const ctx = {};
 let canvasWrap;
@@ -297,20 +297,25 @@ function drawPoints() {
     const isSelected = m.id === state.selectedMeasId;
 
     ctx.points.save();
+    // size the circle around the number so it always fits
+    const label = rssi !== null ? String(rssi) : '';
+    ctx.points.font = `bold ${isSelected ? 16 : 14}px Arial`;
+    const radius = Math.max(isSelected ? 20 : 17, ctx.points.measureText(label).width / 2 + 6);
     ctx.points.beginPath();
-    ctx.points.arc(sc.x, sc.y, isSelected ? 10 : 7, 0, Math.PI * 2);
+    ctx.points.arc(sc.x, sc.y, radius, 0, Math.PI * 2);
     ctx.points.fillStyle = col;
     ctx.points.fill();
-    ctx.points.strokeStyle = isSelected ? '#fff' : 'rgba(0,0,0,0.5)';
-    ctx.points.lineWidth = isSelected ? 2 : 1;
+    ctx.points.strokeStyle = isSelected ? '#2563eb' : '#111';
+    ctx.points.lineWidth = isSelected ? 3 : 1.5;
     ctx.points.stroke();
 
-    if (rssi !== null) {
-      ctx.points.fillStyle = rssi >= -80 && rssi < -55 ? '#000' : '#fff';
-      ctx.points.font = `bold ${isSelected ? 11 : 10}px 'Courier New'`;
+    if (label) {
+      // black on light colours, white on dark ones
+      const [r, g, bl] = rssiToRGB(rssi);
+      ctx.points.fillStyle = r * 0.3 + g * 0.59 + bl * 0.11 > 110 ? '#000' : '#fff';
       ctx.points.textAlign = 'center';
       ctx.points.textBaseline = 'middle';
-      ctx.points.fillText(rssi, sc.x, sc.y);
+      ctx.points.fillText(label, sc.x, sc.y + 1);
     }
     ctx.points.restore();
   }
@@ -446,6 +451,7 @@ function drawAPs() {
 }
 
 function redrawAll() {
+  drawLogo();
   updateScrollbars();
   drawFloorPlan();
   drawHeatmapLayer();
@@ -885,10 +891,10 @@ function handleMouseDown(e) {
     const newAp = {
       id: Date.now() + Math.random(),
       wx: world.x, wy: world.y,
-      name: 'AP-' + (state.apPlacements.length + 1),
-      txPower24: 20, txPower5: 20, txPower6: 20,
-      gain24: 3, gain5: 4, gain6: 4,
+      ...AP_PRESETS[document.getElementById('place-model').value],
     };
+    newAp.preset = document.getElementById('place-model').value;
+    newAp.name += ' #' + (state.apPlacements.length + 1);
     state.apPlacements.push(newAp);
     selectAP(newAp.id);
     updateAPStats();
@@ -1323,7 +1329,7 @@ function selectAP(id) {
   document.getElementById('ap-gain5').value   = ap.gain5;
   document.getElementById('ap-tx6').value     = ap.txPower6;
   document.getElementById('ap-gain6').value   = ap.gain6;
-  document.getElementById('ap-preset').value  = '';
+  document.getElementById('ap-preset').value  = ap.preset || '';
   updateAPList();
   redrawAll();
 }
@@ -1633,24 +1639,83 @@ async function openProject() {
   showScale();
 }
 
-async function exportPNG() {
+function composeExport() {
   // Composite all visible layers onto one offscreen canvas
   const W = cv.floor.width, H = cv.floor.height;
   const off = document.createElement('canvas');
   off.width = W; off.height = H;
   const octx = off.getContext('2d');
 
-  octx.fillStyle = '#1a1d26';
+  octx.fillStyle = '#fff';
   octx.fillRect(0, 0, W, H);
 
   if (document.getElementById('layer-plan').checked)    octx.drawImage(cv.floor, 0, 0);
   if (document.getElementById('layer-heatmap').checked) octx.drawImage(cv.heatmap, 0, 0);
-  if (document.getElementById('layer-walls').checked)   octx.drawImage(cv.walls, 0, 0);
-  if (document.getElementById('layer-grid').checked)    octx.drawImage(cv.grid, 0, 0);
+  if (document.getElementById('layer-grid').checked && document.getElementById('export-grid').checked) octx.drawImage(cv.grid, 0, 0);
   if (document.getElementById('layer-points').checked)  octx.drawImage(cv.points, 0, 0);
+  octx.drawImage(cv.logo, 0, 0);
 
-  const dataUrl = off.toDataURL('image/png');
-  await window.electronAPI.exportPNG(dataUrl);
+  return off;
+}
+
+// A one-page PDF: the picture centred on US Letter, turned to suit its shape
+function imageToPdf(canvas) {
+  const jpeg = Uint8Array.from(atob(canvas.toDataURL('image/jpeg', 0.95).split(',')[1]), c => c.charCodeAt(0));
+  const wide = canvas.width >= canvas.height;
+  const pageW = wide ? 792 : 612, pageH = wide ? 612 : 792, margin = 24;
+  const k = Math.min((pageW - margin * 2) / canvas.width, (pageH - margin * 2) / canvas.height);
+  const w = canvas.width * k, h = canvas.height * k;
+  const draw = `q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${((pageW - w) / 2).toFixed(2)} ${((pageH - h) / 2).toFixed(2)} cm /Im Do Q`;
+
+  const text = new TextEncoder();
+  const parts = [], offsets = [];
+  let length = 0;
+  const add = chunk => {
+    const bytes = typeof chunk === 'string' ? text.encode(chunk) : chunk;
+    parts.push(bytes);
+    length += bytes.length;
+  };
+  const object = (...chunks) => {
+    offsets.push(length);
+    add(`${offsets.length} 0 obj
+`);
+    chunks.forEach(add);
+    add('\nendobj\n');
+  };
+
+  add('%PDF-1.4\n');
+  object('<< /Type /Catalog /Pages 2 0 R >>');
+  object('<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  object(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW} ${pageH}] /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>`);
+  object(`<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>
+stream
+`, jpeg, '\nendstream');
+  object(`<< /Length ${draw.length} >>
+stream
+${draw}
+endstream`);
+
+  const start = length;
+  add(`xref
+0 ${offsets.length + 1}
+0000000000 65535 f 
+`);
+  offsets.forEach(o => add(String(o).padStart(10, '0') + ' 00000 n \n'));
+  add(`trailer
+<< /Size ${offsets.length + 1} /Root 1 0 R >>
+startxref
+${start}
+%%EOF`);
+
+  const pdf = new Uint8Array(length);
+  parts.reduce((at, part) => { pdf.set(part, at); return at + part.length; }, 0);
+  return pdf;
+}
+
+async function exportPDF() {
+  if (!state.planImg) { alert('Load a floor plan first.'); return; }
+  const ok = await window.electronAPI.exportPDF(imageToPdf(composeExport()));
+  if (ok) document.getElementById('sb-hint').textContent = 'PDF saved.';
 }
 
 async function printView() {
@@ -1861,6 +1926,88 @@ function wireWallsDialog() {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// LOGO / WATERMARK
+// ═══════════════════════════════════════════════════════════════
+
+// Kept with the app, not the project, so it is there for every job
+const LOGO_KEY = 'logo';
+let logo = { dataUrl: null, position: 'br', size: 20, opacity: 100 };
+let logoImg = null;
+
+function drawLogo() {
+  if (!ctx.logo) return;
+  clearCanvas('logo');
+  if (!logoImg || !state.planImg) return;
+  const planW = state.planImg.width, planH = state.planImg.height;
+  let w = planW * logo.size / 100, h = w * logoImg.height / logoImg.width;
+  if (h > planH * 0.9) { w *= planH * 0.9 / h; h = planH * 0.9; }
+  const margin = planW * 0.015;
+  const x = logo.position === 'center' ? (planW - w) / 2 : logo.position.endsWith('l') ? margin : planW - w - margin;
+  const y = logo.position === 'center' ? (planH - h) / 2 : logo.position.startsWith('t') ? margin : planH - h - margin;
+  const at = worldToScreen(x, y);
+  ctx.logo.save();
+  ctx.logo.globalAlpha = logo.opacity / 100;
+  ctx.logo.drawImage(logoImg, at.x, at.y, w * state.zoom, h * state.zoom);
+  ctx.logo.restore();
+}
+
+function saveLogo() {
+  try { localStorage.setItem(LOGO_KEY, JSON.stringify(logo)); } catch { /* storage full: keep for this run */ }
+}
+
+function showLogo() {
+  document.getElementById('logo-options').style.display = logo.dataUrl ? '' : 'none';
+  document.getElementById('logo-position').value = logo.position;
+  document.getElementById('logo-size').value = logo.size;
+  document.getElementById('logo-opacity').value = logo.opacity;
+  if (!logo.dataUrl) { logoImg = null; drawLogo(); return; }
+  const img = new Image();
+  img.onload = () => { logoImg = img; drawLogo(); };
+  img.src = logo.dataUrl;
+}
+
+// Shrinks a large file so it can be remembered
+function useLogo(dataUrl) {
+  const img = new Image();
+  img.onload = () => {
+    const k = Math.min(1, 800 / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * k);
+    canvas.height = Math.round(img.height * k);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    logo.dataUrl = canvas.toDataURL('image/png');
+    saveLogo();
+    showLogo();
+  };
+  img.onerror = () => alert('That file could not be read as a picture.');
+  img.src = dataUrl;
+}
+
+function wireLogo() {
+  try { Object.assign(logo, JSON.parse(localStorage.getItem(LOGO_KEY))); } catch { /* none saved */ }
+  document.getElementById('btn-logo').addEventListener('click', async () => {
+    const result = await window.electronAPI.openImage();
+    if (!result) return;
+    if (result.pdf) { alert('Choose a picture file for the logo (PNG or JPG).'); return; }
+    useLogo(result.dataUrl);
+  });
+  document.getElementById('btn-logo-remove').addEventListener('click', () => {
+    logo.dataUrl = null;
+    saveLogo();
+    showLogo();
+  });
+  for (const [id, key] of [['logo-position', 'position'], ['logo-size', 'size'], ['logo-opacity', 'opacity']]) {
+    const control = document.getElementById(id);
+    control.addEventListener('input', () => {
+      logo[key] = key === 'position' ? control.value : Number(control.value);
+      saveLogo();
+      drawLogo();
+    });
+  }
+  showLogo();
+}
+
+// ═══════════════════════════════════════════════════════════════
 // SCROLL BARS
 // ═══════════════════════════════════════════════════════════════
 
@@ -1928,7 +2075,7 @@ function wireMenuEvents() {
   api.onMenu('menu:loadPlan',          () => loadFloorPlan());
   api.onMenu('menu:openProject',       () => openProject());
   api.onMenu('menu:saveProject',       () => saveProject());
-  api.onMenu('menu:exportPNG',         () => exportPNG());
+  api.onMenu('menu:exportPDF',         () => exportPDF());
   api.onMenu('menu:print',             () => printView());
   api.onMenu('menu:undo',              () => handleKeyDown({ ctrlKey: true, key: 'z', preventDefault: () => {} }));
   api.onMenu('menu:deleteSelected',    () => { if (state.appMode === 'predictive') deleteSelectedAP(); else deleteSelectedMeasurement(); });
@@ -1949,6 +2096,10 @@ document.addEventListener('DOMContentLoaded', () => {
   initCanvases();
   wireWallsDialog();
   wireScrollbars();
+  wireLogo();
+  const exportGrid = document.getElementById('export-grid');
+  exportGrid.checked = localStorage.getItem('exportGrid') !== 'no';
+  exportGrid.addEventListener('change', () => localStorage.setItem('exportGrid', exportGrid.checked ? 'yes' : 'no'));
   wireMenuEvents();
 
   // Canvas events
@@ -1964,7 +2115,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-load-plan-2').addEventListener('click', loadFloorPlan);
   document.getElementById('btn-gen-heatmap').addEventListener('click', generateHeatmap);
   document.getElementById('btn-clear-heatmap').addEventListener('click', clearHeatmap);
-  document.getElementById('btn-export-png').addEventListener('click', exportPNG);
+  document.getElementById('btn-export-pdf').addEventListener('click', exportPDF);
   document.getElementById('btn-print').addEventListener('click', printView);
   document.getElementById('btn-save-project').addEventListener('click', saveProject);
   document.getElementById('btn-open-project').addEventListener('click', openProject);
@@ -1979,6 +2130,17 @@ document.addEventListener('DOMContentLoaded', () => {
   for (const model of Object.keys(UNIFI_APS)) unifi.appendChild(new Option(model, 'unifi:' + model));
   document.getElementById('ap-preset').appendChild(unifi);
 
+  // the list used when placing: the same models as the AP panel, minus "Custom"
+  const placeModel = document.getElementById('place-model');
+  for (const node of document.getElementById('ap-preset').children) {
+    if (node.value !== '' || node.tagName === 'OPTGROUP') placeModel.appendChild(node.cloneNode(true));
+  }
+  placeModel.value = 'unifi:U7 Pro';
+  placeModel.addEventListener('change', () => {
+    placeModel.blur();            // so the A key and others keep working
+    setActiveTool('placeap');
+  });
+
   // AP panel buttons
   document.getElementById('btn-save-ap').addEventListener('click', saveAP);
   document.getElementById('btn-delete-ap').addEventListener('click', deleteSelectedAP);
@@ -1986,6 +2148,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!e.target.value) return;
     const model = e.target.value;
     applyPreset(model);
+    const selected = state.apPlacements.find(a => a.id === state.selectedApId);
+    if (selected) selected.preset = model;
     saveAP();                 // picking a model takes effect at once
     e.target.value = model;
   });
