@@ -91,7 +91,7 @@ ipcMain.handle('dialog:openImage', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Load Floor Plan',
     filters: [
-      { name: 'Images', extensions: ['png','jpg','jpeg','gif','bmp','webp'] },
+      { name: 'Floor Plans', extensions: ['pdf','png','jpg','jpeg','gif','bmp','webp'] },
       { name: 'All Files', extensions: ['*'] }
     ],
     properties: ['openFile']
@@ -100,6 +100,8 @@ ipcMain.handle('dialog:openImage', async () => {
   const filePath = result.filePaths[0];
   const data = fs.readFileSync(filePath);
   const ext = path.extname(filePath).slice(1).toLowerCase().replace('jpg','jpeg');
+  // PDFs are turned into an image by the page
+  if (ext === 'pdf') return { pdf: new Uint8Array(data), filePath };
   return { dataUrl: `data:image/${ext};base64,${data.toString('base64')}`, filePath };
 });
 

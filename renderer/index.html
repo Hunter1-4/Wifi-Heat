@@ -50,6 +50,7 @@
         <button class="tool-btn" data-tool="wall">🧱 Draw Wall <span class="t-key">W</span></button>
         <button class="tool-btn survey-only" data-tool="measure">📶 Enter Reading <span class="t-key">M</span></button>
         <button class="tool-btn predictive-only" data-tool="placeap" style="display:none">📡 Place AP <span class="t-key">A</span></button>
+        <button class="tool-btn" data-tool="ruler">📐 Measure <span class="t-key">D</span></button>
         <button class="tool-btn" data-tool="erase">🗑 Erase <span class="t-key">E</span></button>
       </div>
 
@@ -61,7 +62,7 @@
       <div class="panel-section">
         <div class="panel-title">Grid Size</div>
         <div class="form-row">
-          <input type="number" id="grid-size-input" class="form-input" value="20" min="5" max="200" style="width:60px">
+          <input type="text" inputmode="decimal" data-num id="grid-size-input" class="form-input" value="20" min="5" max="200" style="width:60px">
           <span class="unit">ft × ft</span>
         </div>
       </div>
@@ -157,27 +158,27 @@
             <div class="mt8">
               <div class="band-header band-24">2.4 GHz</div>
               <div class="form-row mt4" style="gap:4px">
-                <input type="number" class="form-input" id="ap-tx24" placeholder="Tx dBm" value="20" style="width:60px">
+                <input type="text" inputmode="decimal" data-num class="form-input" id="ap-tx24" placeholder="Tx dBm" value="20" style="width:60px">
                 <span class="unit">dBm</span>
-                <input type="number" class="form-input" id="ap-gain24" placeholder="Gain" value="3" style="width:50px">
+                <input type="text" inputmode="decimal" data-num class="form-input" id="ap-gain24" placeholder="Gain" value="3" style="width:50px">
                 <span class="unit">dBi</span>
               </div>
             </div>
             <div class="mt4">
               <div class="band-header band-5">5 GHz</div>
               <div class="form-row mt4" style="gap:4px">
-                <input type="number" class="form-input" id="ap-tx5" placeholder="Tx dBm" value="20" style="width:60px">
+                <input type="text" inputmode="decimal" data-num class="form-input" id="ap-tx5" placeholder="Tx dBm" value="20" style="width:60px">
                 <span class="unit">dBm</span>
-                <input type="number" class="form-input" id="ap-gain5" placeholder="Gain" value="4" style="width:50px">
+                <input type="text" inputmode="decimal" data-num class="form-input" id="ap-gain5" placeholder="Gain" value="4" style="width:50px">
                 <span class="unit">dBi</span>
               </div>
             </div>
             <div class="mt4">
               <div class="band-header band-6">6 GHz (Wi-Fi 6E)</div>
               <div class="form-row mt4" style="gap:4px">
-                <input type="number" class="form-input" id="ap-tx6" placeholder="Tx dBm" value="20" style="width:60px">
+                <input type="text" inputmode="decimal" data-num class="form-input" id="ap-tx6" placeholder="Tx dBm" value="20" style="width:60px">
                 <span class="unit">dBm</span>
-                <input type="number" class="form-input" id="ap-gain6" placeholder="Gain" value="4" style="width:50px">
+                <input type="text" inputmode="decimal" data-num class="form-input" id="ap-gain6" placeholder="Gain" value="4" style="width:50px">
                 <span class="unit">dBi</span>
               </div>
             </div>
@@ -203,13 +204,13 @@
           <div class="band-section">
             <div class="band-header band-24">2.4 GHz</div>
             <div class="form-row mt4">
-              <input type="number" class="form-input" id="f-rssi-24" placeholder="e.g. −68" step="1">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-rssi-24" placeholder="e.g. −68" step="1">
               <span class="unit">dBm</span>
             </div>
             <div class="form-row mt4">
-              <input type="number" class="form-input" id="f-ch-24" placeholder="Ch 1–14" min="1" max="14">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-ch-24" placeholder="Ch 1–14" min="1" max="14">
               <span class="unit">Ch</span>
-              <input type="number" class="form-input" id="f-snr-24" placeholder="SNR" min="0" max="99">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-snr-24" placeholder="SNR" min="0" max="99">
               <span class="unit">dB</span>
             </div>
           </div>
@@ -217,13 +218,13 @@
           <div class="band-section">
             <div class="band-header band-5">5 GHz</div>
             <div class="form-row mt4">
-              <input type="number" class="form-input" id="f-rssi-5" placeholder="e.g. −62" step="1">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-rssi-5" placeholder="e.g. −62" step="1">
               <span class="unit">dBm</span>
             </div>
             <div class="form-row mt4">
-              <input type="number" class="form-input" id="f-ch-5" placeholder="Ch 36–177" min="36" max="177">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-ch-5" placeholder="Ch 36–177" min="36" max="177">
               <span class="unit">Ch</span>
-              <input type="number" class="form-input" id="f-snr-5" placeholder="SNR" min="0" max="99">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-snr-5" placeholder="SNR" min="0" max="99">
               <span class="unit">dB</span>
             </div>
           </div>
@@ -231,13 +232,13 @@
           <div class="band-section">
             <div class="band-header band-6">6 GHz (Wi-Fi 6E)</div>
             <div class="form-row mt4">
-              <input type="number" class="form-input" id="f-rssi-6" placeholder="e.g. −58" step="1">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-rssi-6" placeholder="e.g. −58" step="1">
               <span class="unit">dBm</span>
             </div>
             <div class="form-row mt4">
-              <input type="number" class="form-input" id="f-ch-6" placeholder="Ch 1–233" min="1" max="233">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-ch-6" placeholder="Ch 1–233" min="1" max="233">
               <span class="unit">Ch</span>
-              <input type="number" class="form-input" id="f-snr-6" placeholder="SNR" min="0" max="99">
+              <input type="text" inputmode="decimal" data-num class="form-input" id="f-snr-6" placeholder="SNR" min="0" max="99">
               <span class="unit">dB</span>
             </div>
           </div>
@@ -280,18 +281,46 @@
 <div class="modal-backdrop" id="modal-scale" style="display:none">
   <div class="modal">
     <h2>Set Scale</h2>
-    <p class="modal-body" id="scale-step-text">
-      Click <strong>Start Drawing</strong>, then click two points on the floor plan along a known dimension (e.g. a wall length from the architect drawing). Enter the real distance in feet below.
-    </p>
+    <p class="modal-body">Pick the scale printed on the drawing, then press <strong>Measure</strong> and click two points to check it.</p>
     <div class="form-row mt8" style="align-items:center;gap:8px">
-      <label class="form-label" style="white-space:nowrap">Known distance:</label>
-      <input type="number" class="form-input" id="scale-dist-ft" placeholder="e.g. 40" min="1" style="width:80px">
+      <label class="form-label" style="white-space:nowrap">Drawing scale:</label>
+      <select id="scale-select" class="tb-select" style="flex:1"></select>
+      <button class="btn-primary" id="scale-measure">Measure</button>
+    </div>
+    <div class="modal-status" id="scale-note"></div>
+    <p class="modal-body mt8">Or set it from a dimension you know:</p>
+    <div class="form-row mt8" style="align-items:center;gap:8px">
+      <input type="text" inputmode="decimal" data-num class="form-input" id="scale-dist-ft" placeholder="e.g. 40" style="width:80px">
       <span class="unit">feet</span>
+      <button class="btn-ghost" id="scale-start">Click Two Points</button>
     </div>
     <div class="modal-status" id="scale-status"></div>
     <div class="modal-actions">
-      <button class="btn-ghost" id="scale-cancel">Cancel</button>
-      <button class="btn-primary" id="scale-start">Start Drawing</button>
+      <button class="btn-ghost" id="scale-cancel">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Message Modal -->
+<div class="modal-backdrop" id="modal-msg" style="display:none;z-index:2000">
+  <div class="modal">
+    <p class="modal-body" id="msg-text"></p>
+    <div class="modal-actions"><button class="btn-primary" id="msg-ok">OK</button></div>
+  </div>
+</div>
+
+<!-- PDF Page Modal -->
+<div class="modal-backdrop" id="modal-pdf" style="display:none">
+  <div class="modal">
+    <h2>Choose PDF Page</h2>
+    <p class="modal-body">This PDF has <strong id="pdf-count"></strong> pages. Which one is the floor plan?</p>
+    <div class="form-row mt8" style="align-items:center;gap:8px">
+      <label class="form-label" style="white-space:nowrap">Page:</label>
+      <input type="text" inputmode="decimal" data-num class="form-input" id="pdf-page" min="1" value="1" style="width:80px">
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="pdf-cancel">Cancel</button>
+      <button class="btn-primary" id="pdf-ok">Load Page</button>
     </div>
   </div>
 </div>
@@ -305,6 +334,7 @@
       <tr><td>W</td><td>Draw Wall tool</td></tr>
       <tr><td>M</td><td>Enter Reading tool</td></tr>
       <tr><td>E</td><td>Erase tool</td></tr>
+      <tr><td>D</td><td>Measure distance</td></tr>
       <tr><td>A</td><td>Place AP tool (predictive mode)</td></tr>
       <tr><td>Ctrl+O</td><td>Load floor plan</td></tr>
       <tr><td>Ctrl+S</td><td>Save project</td></tr>

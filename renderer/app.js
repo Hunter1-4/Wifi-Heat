@@ -28,6 +28,15 @@ const WALL_TYPES = {
   foil:      { label: 'Foil-backed Insulation',  attn24: 10, attn5: 15, attn6: 17, color: '#fbbf24' },
 };
 
+// Drawing scales as feet of building per inch of paper
+const DRAWING_SCALES = [
+  ['1/16" = 1\'', 16], ['3/32" = 1\'', 32 / 3], ['1/8" = 1\'', 8], ['3/16" = 1\'', 16 / 3],
+  ['1/4" = 1\'', 4], ['3/8" = 1\'', 8 / 3], ['1/2" = 1\'', 2], ['1" = 10\'', 10],
+  ['1" = 20\'', 20], ['1" = 30\'', 30], ['1" = 40\'', 40], ['1" = 50\'', 50], ['1" = 60\'', 60],
+];
+const DEFAULT_SCALE_FT_PER_IN = 8;  // 1/8" = 1'
+const GUESS_IMAGE_WIDTH_FT = 100;   // images carry no paper size
+
 // ═══════════════════════════════════════════════════════════════
 // STATE
 // ═══════════════════════════════════════════════════════════════
@@ -42,6 +51,9 @@ const state = {
 
   // Scale: pixels per foot in world coords
   pixelsPerFoot: null,
+  pxPerInch: null,       // plan pixels per paper inch (PDF plans only)
+  scaleLabel: '',
+  ruler: null,           // {p1, p2} for the Measure tool
 
   // Data
   walls: [],          // {id, p1:{x,y}, p2:{x,y}, typeKey}
@@ -177,8 +189,8 @@ function drawGrid() {
   const gsz = state.gridSizeFt * state.pixelsPerFoot;
   const W = cv.grid.width, H = cv.grid.height;
   ctx.grid.save();
-  ctx.grid.strokeStyle = 'rgba(255,255,255,0.12)';
-  ctx.grid.lineWidth = 0.5;
+  ctx.grid.strokeStyle = 'rgba(37,99,235,0.55)';
+  ctx.grid.lineWidth = 1;
 
   // vertical lines
   const startX = Math.floor(-state.offsetX / state.zoom / gsz) * gsz;
@@ -192,7 +204,7 @@ function drawGrid() {
     // label
     const col = Math.round(wx / gsz);
     if (col >= 0) {
-      ctx.grid.fillStyle = 'rgba(255,255,255,0.25)';
+      ctx.grid.fillStyle = 'rgba(37,99,235,0.95)';
       ctx.grid.font = '10px system-ui';
       ctx.grid.fillText('C' + col, sx + 2, 12);
     }
@@ -209,7 +221,7 @@ function drawGrid() {
     ctx.grid.stroke();
     const row = Math.round(wy / gsz);
     if (row >= 0) {
-      ctx.grid.fillStyle = 'rgba(255,255,255,0.25)';
+      ctx.grid.fillStyle = 'rgba(37,99,235,0.95)';
       ctx.grid.font = '10px system-ui';
       ctx.grid.fillText('R' + row, 2, sy + 11);
     }
@@ -282,6 +294,30 @@ function drawUIOverlay() {
       ctx.ui.fill();
       ctx.ui.restore();
     }
+  }
+
+  // Measure tool
+  if (state.activeTool === 'ruler' && state.ruler && state.pixelsPerFoot) {
+    const a = worldToScreen(state.ruler.p1.x, state.ruler.p1.y);
+    const end = state.ruler.p2;
+    const b = end ? worldToScreen(end.x, end.y) : { x: state.mouseX, y: state.mouseY };
+    const label = formatFeet(Math.hypot(b.x - a.x, b.y - a.y) / state.zoom / state.pixelsPerFoot);
+    ctx.ui.save();
+    ctx.ui.strokeStyle = '#e11d48';
+    ctx.ui.lineWidth = 2;
+    ctx.ui.beginPath();
+    ctx.ui.moveTo(a.x, a.y);
+    ctx.ui.lineTo(b.x, b.y);
+    ctx.ui.stroke();
+    ctx.ui.font = 'bold 13px system-ui';
+    const w = ctx.ui.measureText(label).width + 10;
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    ctx.ui.fillStyle = '#e11d48';
+    ctx.ui.fillRect(mx - w / 2, my - 22, w, 18);
+    ctx.ui.fillStyle = '#fff';
+    ctx.ui.textAlign = 'center';
+    ctx.ui.fillText(label, mx, my - 9);
+    ctx.ui.restore();
   }
 
   // Wall drawing in progress
@@ -496,6 +532,15 @@ function generateHeatmap() {
   renderHeatmap((wx, wy) => predictRSSI(wx, wy, activeMeas, band));
 }
 
+// Redraw an existing survey map after its readings or walls change
+function refreshHeatmap() {
+  if (!heatmapImage || state.appMode !== 'survey') return;
+  const band = state.activeBand;
+  const meas = state.measurements.filter(m => getBandRSSI(m, band) !== null);
+  if (meas.length) renderHeatmap((wx, wy) => predictRSSI(wx, wy, meas, band));
+  else clearHeatmap();
+}
+
 function drawHeatmapLayer() {
   clearCanvas('heatmap');
   if (!heatmapImage || !state.planImg || !document.getElementById('layer-heatmap').checked) return;
@@ -562,6 +607,8 @@ function generatePredictiveHeatmap() {
 // ═══════════════════════════════════════════════════════════════
 
 function handleMouseDown(e) {
+  e.preventDefault();
+  document.activeElement.blur();
   const rect = cv.ui.getBoundingClientRect();
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
@@ -578,6 +625,14 @@ function handleMouseDown(e) {
     state.panStartMouse = { x: sx, y: sy };
     state.panStartOffset = { x: state.offsetX, y: state.offsetY };
     cv.ui.style.cursor = 'grabbing';
+    return;
+  }
+
+  if (state.activeTool === 'ruler' && state.planImg && !state.scalePending) {
+    const world = screenToWorld(sx, sy);
+    if (!state.ruler || state.ruler.p2) state.ruler = { p1: world, p2: null };
+    else state.ruler.p2 = world;
+    drawUIOverlay();
     return;
   }
 
@@ -693,8 +748,6 @@ function handleWheel(e) {
   state.offsetX = mx - (mx - state.offsetX) * (newZoom / state.zoom);
   state.offsetY = my - (my - state.offsetY) * (newZoom / state.zoom);
   state.zoom = newZoom;
-  document.getElementById('sb-scale').textContent =
-    state.pixelsPerFoot ? `Scale set · zoom ${(state.zoom * 100).toFixed(0)}%` : 'Scale: not set';
   redrawAll();
 }
 
@@ -787,20 +840,52 @@ function startScaleCalibration() {
   document.getElementById('sb-hint').textContent = 'Scale: click first point…';
 }
 
+function setScale(pixelsPerFoot, label) {
+  state.pixelsPerFoot = pixelsPerFoot;
+  state.scaleLabel = label;
+  showScale();
+  clearHeatmap();
+  regridMeasurements();
+}
+
+function showScale() {
+  const text = state.pixelsPerFoot ? (state.scaleLabel || state.pixelsPerFoot.toFixed(2) + ' px/ft') : 'Not set';
+  document.getElementById('stat-scale').textContent = text;
+  document.getElementById('sb-scale').textContent = 'Scale: ' + text;
+}
+
+function openScaleDialog() {
+  if (!state.planImg) { alert('Load a floor plan first.'); return; }
+  const select = document.getElementById('scale-select');
+  select.disabled = document.getElementById('scale-measure').disabled = !state.pxPerInch;
+  document.getElementById('scale-note').textContent = state.pxPerInch ? ''
+    : 'Drawing scales need a PDF plan. For an image, use a known dimension below.';
+  document.getElementById('scale-status').textContent = '';
+  document.getElementById('modal-scale').style.display = 'flex';
+}
+
+// Apply the picked drawing scale and switch to the Measure tool
+function applyScaleAndMeasure() {
+  const [label, feetPerInch] = DRAWING_SCALES[document.getElementById('scale-select').value];
+  setScale(state.pxPerInch / feetPerInch, label);
+  document.getElementById('modal-scale').style.display = 'none';
+  setActiveTool('ruler');
+}
+
+function formatFeet(feet) {
+  const inches = Math.round(feet * 12);
+  return `${Math.floor(inches / 12)}' ${inches % 12}"`;
+}
+
 function finishScaleCalibration() {
   const p1 = state.scalePoint1, p2 = state.scalePoint2;
   const dist = Math.sqrt((p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2);
-  state.pixelsPerFoot = dist / state.scaleMeasureFt;
+  if (dist < 1) { state.scalePoint2 = null; return; }
+  setScale(dist / state.scaleMeasureFt, 'from two points');
   state.scalePending = false;
   state.scalePoint1 = null;
   state.scalePoint2 = null;
-  clearHeatmap();
-  regridMeasurements();
   cv.ui.style.cursor = getCursor();
-  document.getElementById('stat-scale').textContent =
-    state.pixelsPerFoot.toFixed(2) + ' px/ft';
-  document.getElementById('sb-scale').textContent =
-    `Scale: ${state.pixelsPerFoot.toFixed(1)} px/ft`;
   document.getElementById('sb-hint').textContent = 'Scale set. Use Draw Wall (W) or Enter Reading (M).';
   redrawAll();
 }
@@ -833,7 +918,8 @@ function showMeasForm(cell, existing) {
   document.getElementById('f-ch-6').value    = existing?.ch6 ?? '';
   document.getElementById('f-snr-6').value   = existing?.snr6 ?? '';
   document.getElementById('f-notes').value   = existing?.notes ?? '';
-  document.getElementById('f-rssi-24').focus();
+  // cursor goes in the box for the band being viewed
+  document.getElementById('f-rssi-' + (state.activeBand === '2.4' ? '24' : state.activeBand)).focus();
 }
 
 function hideMeasForm() {
@@ -845,6 +931,13 @@ function hideMeasForm() {
 function saveMeasurement() {
   if (!state.selectedCell) return;
   const cell = state.selectedCell;
+
+  // RSSI is always negative, so "65" means -65
+  for (const id of ['f-rssi-24', 'f-rssi-5', 'f-rssi-6']) {
+    const input = document.getElementById(id);
+    const v = parseFloat(input.value);
+    input.value = Number.isFinite(v) ? String(-Math.abs(v)) : '';
+  }
 
   const r24 = document.getElementById('f-rssi-24').value.trim();
   const r5  = document.getElementById('f-rssi-5').value.trim();
@@ -882,6 +975,7 @@ function saveMeasurement() {
   updateStats();
   updateMeasList();
   drawPoints();
+  refreshHeatmap();
 
   // Auto-advance: move to the next cell to the right
   if (state.pixelsPerFoot && state.activeTool === 'measure') {
@@ -901,6 +995,7 @@ function deleteSelectedMeasurement() {
   updateStats();
   updateMeasList();
   drawPoints();
+  refreshHeatmap();
   drawGrid();
   hideMeasForm();
   state.selectedCell = null;
@@ -913,14 +1008,16 @@ function deleteSelectedMeasurement() {
 function setActiveTool(tool) {
   state.activeTool = tool;
   state.wallDrawStart = null;
+  state.ruler = null;
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
   cv.ui.style.cursor = getCursor();
-  document.getElementById('sb-tool').textContent = 'Tool: ' + { pan: 'Pan', wall: 'Draw Wall', measure: 'Enter Reading', erase: 'Erase', placeap: 'Place AP' }[tool];
+  document.getElementById('sb-tool').textContent = 'Tool: ' + { pan: 'Pan', wall: 'Draw Wall', measure: 'Enter Reading', erase: 'Erase', placeap: 'Place AP', ruler: 'Measure' }[tool];
 
   const hints = {
     pan:     'Click+drag to pan  ·  Scroll to zoom',
     wall:    'Click to start wall segment  ·  Click to end  ·  Right-click to cancel',
     measure: 'Click a grid square to enter RSSI readings  ·  Enter saves and advances',
+    ruler:   'Click two points to measure the distance between them',
     erase:   'Click a wall segment or measurement dot to delete it',
     placeap: 'Click to place an AP  ·  Click an existing AP to select it  ·  Set Tx power & gain in right panel',
   };
@@ -1098,18 +1195,87 @@ function setMode(mode) {
 // FILE OPERATIONS (via Electron API)
 // ═══════════════════════════════════════════════════════════════
 
+const PDF_LONG_SIDE = 3000; // pixels, enough to zoom in on a large drawing
+
+// Returns the chosen page of a PDF as a PNG data URL, or null if cancelled
+async function pdfToDataUrl(bytes) {
+  const pdfjs = await import('./vendor/pdfjs/pdf.min.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = './vendor/pdfjs/pdf.worker.min.mjs';
+  const task = pdfjs.getDocument({
+    data: bytes,
+    cMapUrl: './vendor/pdfjs/cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: './vendor/pdfjs/standard_fonts/',
+    isEvalSupported: false,
+  });
+  try {
+    const doc = await task.promise;
+    const pageNo = doc.numPages > 1 ? await choosePdfPage(doc.numPages) : 1;
+    if (!pageNo) return null;
+    const page = await doc.getPage(pageNo);
+    const base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: PDF_LONG_SIDE / Math.max(base.width, base.height) });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    return { dataUrl: canvas.toDataURL('image/png'), pxPerInch: viewport.scale * 72 };
+  } finally {
+    await task.destroy();
+  }
+}
+
+function choosePdfPage(count) {
+  const modal = document.getElementById('modal-pdf');
+  const input = document.getElementById('pdf-page');
+  document.getElementById('pdf-count').textContent = count;
+  input.max = count;
+  input.value = 1;
+  modal.style.display = 'flex';
+  input.focus();
+  return new Promise(resolve => {
+    const done = page => {
+      modal.style.display = 'none';
+      input.blur();
+      resolve(page);
+    };
+    document.getElementById('pdf-ok').onclick = () => done(Math.min(count, Math.max(1, parseInt(input.value) || 1)));
+    document.getElementById('pdf-cancel').onclick = () => done(null);
+  });
+}
+
 async function loadFloorPlan() {
   const result = await window.electronAPI.openImage();
-  if (!result) return;
+  if (result) await showFloorPlan(result);
+}
+
+async function showFloorPlan(result) {
+  if (result.pdf) {
+    document.getElementById('sb-hint').textContent = 'Reading PDF…';
+    try {
+      const converted = await pdfToDataUrl(result.pdf);
+      if (!converted) return;
+      result = converted;
+    } catch (e) {
+      alert('Could not read that PDF: ' + e.message);
+      return;
+    }
+  }
   const img = new Image();
   img.onload = () => {
     state.planImg = img;
     state.planDataUrl = result.dataUrl;
     clearHeatmap();
+    // Provisional scale so the grid shows at once
+    state.pxPerInch = result.pxPerInch || null;
+    state.ruler = null;
+    if (state.pxPerInch) setScale(state.pxPerInch / DEFAULT_SCALE_FT_PER_IN, '1/8" = 1\' (check this)');
+    else setScale(img.width / GUESS_IMAGE_WIDTH_FT, `guess: plan is ${GUESS_IMAGE_WIDTH_FT} ft wide`);
+    updateStats();
     // Fit to window
     fitPlanToWindow();
     document.getElementById('canvas-placeholder').classList.add('hidden');
-    document.getElementById('sb-hint').textContent = 'Set scale before entering measurements  ·  Toolbar → Set Scale';
+    document.getElementById('sb-hint').textContent = 'Grid placed with a provisional scale  ·  Set Scale to correct it';
     redrawAll();
   };
   img.src = result.dataUrl;
@@ -1131,6 +1297,8 @@ async function saveProject() {
     version: 2,
     planDataUrl: state.planDataUrl,
     pixelsPerFoot: state.pixelsPerFoot,
+    pxPerInch: state.pxPerInch,
+    scaleLabel: state.scaleLabel,
     gridSizeFt: state.gridSizeFt,
     walls: state.walls,
     measurements: state.measurements,
@@ -1161,6 +1329,9 @@ async function openProject() {
   state.measurements = data.measurements || [];
   state.apPlacements = data.apPlacements || [];
   state.pixelsPerFoot = data.pixelsPerFoot || null;
+  state.pxPerInch = data.pxPerInch || null;
+  state.scaleLabel = data.scaleLabel || '';
+  state.ruler = null;
   state.gridSizeFt   = data.gridSizeFt || 20;
   document.getElementById('grid-size-input').value = state.gridSizeFt;
 
@@ -1191,10 +1362,7 @@ async function openProject() {
     redrawAll();
   }
 
-  if (state.pixelsPerFoot) {
-    document.getElementById('stat-scale').textContent = state.pixelsPerFoot.toFixed(2) + ' px/ft';
-    document.getElementById('sb-scale').textContent = `Scale: ${state.pixelsPerFoot.toFixed(1)} px/ft`;
-  }
+  showScale();
 }
 
 async function exportPNG() {
@@ -1251,6 +1419,18 @@ function buildWallTypeList() {
 function handleKeyDown(e) {
   const tag = document.activeElement.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    if (document.activeElement.id === 'scale-dist-ft') {
+      if (e.key === 'Enter') startScaleCalibration();
+      return;
+    }
+    if (document.activeElement.id === 'grid-size-input') {
+      if (e.key === 'Enter') document.activeElement.blur();
+      return;
+    }
+    if (document.activeElement.id === 'pdf-page') {
+      if (e.key === 'Enter') document.getElementById('pdf-ok').click();
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (state.appMode === 'predictive') saveAP(); else saveMeasurement(); }
     return;
   }
@@ -1270,6 +1450,7 @@ function handleKeyDown(e) {
   if (e.key === 'm' || e.key === 'M') { if (state.appMode === 'survey') setActiveTool('measure'); }
   if (e.key === 'a' || e.key === 'A') { if (state.appMode === 'predictive') setActiveTool('placeap'); }
   if (e.key === 'e' || e.key === 'E') setActiveTool('erase');
+  if (e.key === 'd' || e.key === 'D') setActiveTool('ruler');
 
   if (e.ctrlKey) {
     if (e.key === 'z' || e.key === 'Z') {
@@ -1404,10 +1585,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-delete-meas').addEventListener('click', deleteSelectedMeasurement);
 
   // Scale modal
-  document.getElementById('btn-set-scale').addEventListener('click', () => {
-    if (!state.planImg) { alert('Load a floor plan first.'); return; }
-    document.getElementById('modal-scale').style.display = 'flex';
-  });
+  document.getElementById('btn-set-scale').addEventListener('click', openScaleDialog);
+  const scaleSelect = document.getElementById('scale-select');
+  DRAWING_SCALES.forEach(([label, ft], i) => scaleSelect.add(new Option(label, i, ft === DEFAULT_SCALE_FT_PER_IN, ft === DEFAULT_SCALE_FT_PER_IN)));
+  document.getElementById('scale-measure').addEventListener('click', applyScaleAndMeasure);
   document.getElementById('scale-start').addEventListener('click', startScaleCalibration);
   document.getElementById('scale-cancel').addEventListener('click', () => {
     document.getElementById('modal-scale').style.display = 'none';
@@ -1418,6 +1599,24 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('shortcuts-close').addEventListener('click', () => {
     document.getElementById('modal-shortcuts').style.display = 'none';
   });
+
+  document.querySelectorAll('input[data-num]').forEach(input => {
+    input.addEventListener('input', () => {
+      const clean = input.value.replace(/\u2212/g, '-').replace(/[^0-9.\-]/g, '');
+      if (clean !== input.value) input.value = clean;
+    });
+    input.addEventListener('focus', () => input.select());
+  });
+
+  // In-page messages: the native alert() leaves text boxes dead on Windows
+  const msg = document.getElementById('modal-msg');
+  const msgOk = document.getElementById('msg-ok');
+  window.alert = text => {
+    document.getElementById('msg-text').textContent = text;
+    msg.style.display = 'flex';
+    msgOk.focus();
+  };
+  msgOk.addEventListener('click', () => { msg.style.display = 'none'; });
 
   // Keyboard
   document.addEventListener('keydown', handleKeyDown);
