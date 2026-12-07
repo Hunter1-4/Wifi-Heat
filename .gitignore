@@ -1,0 +1,6 @@
+node_modules/
+dist/
+out/
+*.wfhm
+.DS_Store
+Thumbs.db

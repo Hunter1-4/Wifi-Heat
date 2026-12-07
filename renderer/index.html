@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>WiFi HeatMapper</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- Toolbar -->
+  <div id="toolbar">
+    <span class="tb-title">WiFi <span>HeatMapper</span></span>
+    <div class="tb-sep"></div>
+    <button class="tb-btn" id="btn-load-plan">📂 Load Plan</button>
+    <button class="tb-btn" id="btn-set-scale">📏 Set Scale</button>
+    <div class="tb-sep"></div>
+    <button class="tb-btn" id="btn-gen-heatmap">🔥 Generate</button>
+    <button class="tb-btn" id="btn-clear-heatmap">✕ Clear Map</button>
+    <div class="tb-sep"></div>
+    <button class="tb-btn" id="btn-export-png">🖼 Export PNG</button>
+    <button class="tb-btn" id="btn-print">🖨 Print</button>
+    <div class="tb-sep"></div>
+    <button class="tb-btn" id="btn-save-project">💾 Save</button>
+    <button class="tb-btn" id="btn-open-project">📁 Open</button>
+    <div class="tb-sep"></div>
+    <label class="tb-label">Band:</label>
+    <select id="band-select" class="tb-select">
+      <option value="2.4">2.4 GHz</option>
+      <option value="5" selected>5 GHz</option>
+      <option value="6">6 GHz</option>
+    </select>
+  </div>
+
+  <!-- Main -->
+  <div id="main">
+
+    <!-- Left Panel -->
+    <div id="left-panel">
+
+      <div class="panel-section">
+        <div class="panel-title">Tools</div>
+        <button class="tool-btn active" data-tool="pan">✋ Pan <span class="t-key">V</span></button>
+        <button class="tool-btn" data-tool="wall">🧱 Draw Wall <span class="t-key">W</span></button>
+        <button class="tool-btn" data-tool="measure">📶 Enter Reading <span class="t-key">M</span></button>
+        <button class="tool-btn" data-tool="erase">🗑 Erase <span class="t-key">E</span></button>
+      </div>
+
+      <div class="panel-section">
+        <div class="panel-title">Wall Type</div>
+        <div id="wall-type-list"></div>
+      </div>
+
+      <div class="panel-section">
+        <div class="panel-title">Grid Size</div>
+        <div class="form-row">
+          <input type="number" id="grid-size-input" class="form-input" value="20" min="5" max="200" style="width:60px">
+          <span class="unit">ft × ft</span>
+        </div>
+      </div>
+
+      <div class="panel-section">
+        <div class="panel-title">Layers</div>
+        <div class="layer-row">
+          <input type="checkbox" id="layer-plan" checked>
+          <label for="layer-plan">Floor Plan</label>
+          <input type="range" id="layer-plan-opacity" min="10" max="100" value="100" title="Opacity">
+        </div>
+        <div class="layer-row">
+          <input type="checkbox" id="layer-walls" checked>
+          <label for="layer-walls">Walls</label>
+        </div>
+        <div class="layer-row">
+          <input type="checkbox" id="layer-grid" checked>
+          <label for="layer-grid">Grid</label>
+        </div>
+        <div class="layer-row">
+          <input type="checkbox" id="layer-heatmap" checked>
+          <label for="layer-heatmap">Heat Map</label>
+          <input type="range" id="layer-heatmap-opacity" min="10" max="100" value="65" title="Opacity">
+        </div>
+        <div class="layer-row">
+          <input type="checkbox" id="layer-points" checked>
+          <label for="layer-points">Measure Points</label>
+        </div>
+      </div>
+
+      <div class="panel-section">
+        <div class="panel-title">Signal Legend</div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#00e676"></div><span>Excellent</span><span class="hm-dbm">&gt; −55</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#76ff03"></div><span>Good</span><span class="hm-dbm">−55 to −65</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#ffea00"></div><span>Fair</span><span class="hm-dbm">−65 to −72</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#ff9100"></div><span>Poor</span><span class="hm-dbm">−72 to −80</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#ff1744"></div><span>Very Poor</span><span class="hm-dbm">−80 to −90</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#4a0000"></div><span>No Signal</span><span class="hm-dbm">&lt; −90</span></div>
+      </div>
+
+      <div class="panel-section">
+        <div class="panel-title">Stats</div>
+        <div class="stat-row"><span>Measurements</span><strong id="stat-count">0</strong></div>
+        <div class="stat-row"><span>Walls</span><strong id="stat-walls">0</strong></div>
+        <div class="stat-row"><span>Scale</span><strong id="stat-scale">Not set</strong></div>
+        <div class="stat-row"><span>Best</span><strong id="stat-best">—</strong></div>
+        <div class="stat-row"><span>Worst</span><strong id="stat-worst">—</strong></div>
+      </div>
+
+    </div>
+
+    <!-- Canvas -->
+    <div id="canvas-wrap">
+      <canvas id="canvas-floor"   class="cv"></canvas>
+      <canvas id="canvas-heatmap" class="cv"></canvas>
+      <canvas id="canvas-walls"   class="cv"></canvas>
+      <canvas id="canvas-grid"    class="cv"></canvas>
+      <canvas id="canvas-points"  class="cv"></canvas>
+      <canvas id="canvas-ui"      class="cv"></canvas>
+      <div id="canvas-placeholder">
+        <div class="placeholder-icon">📡</div>
+        <div class="placeholder-title">WiFi HeatMapper</div>
+        <div class="placeholder-sub">Load a floor plan to begin</div>
+        <button class="placeholder-btn" id="btn-load-plan-2">Load Floor Plan</button>
+      </div>
+    </div>
+
+    <!-- Right Panel -->
+    <div id="right-panel">
+      <div id="meas-form-wrap">
+        <div class="panel-title">Reading Entry</div>
+        <div id="cell-label" class="cell-label">Select a grid square with the Enter Reading tool (M)</div>
+
+        <div id="meas-form" style="display:none">
+          <div class="band-section">
+            <div class="band-header band-24">2.4 GHz</div>
+            <div class="form-row mt4">
+              <input type="number" class="form-input" id="f-rssi-24" placeholder="e.g. −68" step="1">
+              <span class="unit">dBm</span>
+            </div>
+            <div class="form-row mt4">
+              <input type="number" class="form-input" id="f-ch-24" placeholder="Ch 1–14" min="1" max="14">
+              <span class="unit">Ch</span>
+              <input type="number" class="form-input" id="f-snr-24" placeholder="SNR" min="0" max="99">
+              <span class="unit">dB</span>
+            </div>
+          </div>
+
+          <div class="band-section">
+            <div class="band-header band-5">5 GHz</div>
+            <div class="form-row mt4">
+              <input type="number" class="form-input" id="f-rssi-5" placeholder="e.g. −62" step="1">
+              <span class="unit">dBm</span>
+            </div>
+            <div class="form-row mt4">
+              <input type="number" class="form-input" id="f-ch-5" placeholder="Ch 36–177" min="36" max="177">
+              <span class="unit">Ch</span>
+              <input type="number" class="form-input" id="f-snr-5" placeholder="SNR" min="0" max="99">
+              <span class="unit">dB</span>
+            </div>
+          </div>
+
+          <div class="band-section">
+            <div class="band-header band-6">6 GHz (Wi-Fi 6E)</div>
+            <div class="form-row mt4">
+              <input type="number" class="form-input" id="f-rssi-6" placeholder="e.g. −58" step="1">
+              <span class="unit">dBm</span>
+            </div>
+            <div class="form-row mt4">
+              <input type="number" class="form-input" id="f-ch-6" placeholder="Ch 1–233" min="1" max="233">
+              <span class="unit">Ch</span>
+              <input type="number" class="form-input" id="f-snr-6" placeholder="SNR" min="0" max="99">
+              <span class="unit">dB</span>
+            </div>
+          </div>
+
+          <div class="band-section">
+            <label class="form-label">Notes</label>
+            <input type="text" class="form-input" id="f-notes" placeholder="AP name, obstructions…" style="width:100%">
+          </div>
+
+          <button class="btn-primary full" id="btn-save-meas">Save Reading  ↵</button>
+          <button class="btn-ghost full mt4" id="btn-delete-meas">Delete This Reading</button>
+        </div>
+      </div>
+
+      <div id="meas-list-wrap">
+        <div class="panel-title" style="padding:10px 12px 6px">All Readings (<span id="meas-count">0</span>)</div>
+        <div id="meas-list"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Status Bar -->
+  <div id="status-bar">
+    <span id="sb-tool">Tool: Pan</span>
+    <span class="sb-sep">|</span>
+    <span id="sb-coords">—</span>
+    <span class="sb-sep">|</span>
+    <span id="sb-scale">Scale: not set</span>
+    <span class="sb-sep">|</span>
+    <span id="sb-cell">—</span>
+    <span class="sb-sep">|</span>
+    <span id="sb-hint">Load a floor plan to begin  ·  Ctrl+O</span>
+  </div>
+
+</div>
+
+<!-- Scale Modal -->
+<div class="modal-backdrop" id="modal-scale" style="display:none">
+  <div class="modal">
+    <h2>Set Scale</h2>
+    <p class="modal-body" id="scale-step-text">
+      Click <strong>Start Drawing</strong>, then click two points on the floor plan along a known dimension (e.g. a wall length from the architect drawing). Enter the real distance in feet below.
+    </p>
+    <div class="form-row mt8" style="align-items:center;gap:8px">
+      <label class="form-label" style="white-space:nowrap">Known distance:</label>
+      <input type="number" class="form-input" id="scale-dist-ft" placeholder="e.g. 40" min="1" style="width:80px">
+      <span class="unit">feet</span>
+    </div>
+    <div class="modal-status" id="scale-status"></div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="scale-cancel">Cancel</button>
+      <button class="btn-primary" id="scale-start">Start Drawing</button>
+    </div>
+  </div>
+</div>
+
+<!-- Shortcuts Modal -->
+<div class="modal-backdrop" id="modal-shortcuts" style="display:none">
+  <div class="modal" style="min-width:400px">
+    <h2>Keyboard Shortcuts</h2>
+    <table class="shortcut-table">
+      <tr><td>V</td><td>Pan tool</td></tr>
+      <tr><td>W</td><td>Draw Wall tool</td></tr>
+      <tr><td>M</td><td>Enter Reading tool</td></tr>
+      <tr><td>E</td><td>Erase tool</td></tr>
+      <tr><td>Ctrl+O</td><td>Load floor plan</td></tr>
+      <tr><td>Ctrl+S</td><td>Save project</td></tr>
+      <tr><td>F5</td><td>Generate heat map</td></tr>
+      <tr><td>Ctrl+=</td><td>Zoom in</td></tr>
+      <tr><td>Ctrl+−</td><td>Zoom out</td></tr>
+      <tr><td>Ctrl+0</td><td>Fit to window</td></tr>
+      <tr><td>Ctrl+Z</td><td>Undo last wall</td></tr>
+      <tr><td>Esc</td><td>Cancel drawing / deselect</td></tr>
+      <tr><td>Enter</td><td>Save current reading</td></tr>
+      <tr><td>Del</td><td>Delete selected reading/wall</td></tr>
+      <tr><td>Right-click</td><td>Cancel wall segment</td></tr>
+    </table>
+    <div class="modal-actions">
+      <button class="btn-primary" id="shortcuts-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

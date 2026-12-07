@@ -1,0 +1,1117 @@
+'use strict';
+
+// ═══════════════════════════════════════════════════════════════
+// CONSTANTS
+// ═══════════════════════════════════════════════════════════════
+
+const WALL_TYPES = {
+  opening:   { label: 'Opening / Doorway',       attn24:  0, attn5:  0, attn6:  0, color: '#22c55e' },
+  drywall:   { label: 'Drywall / Gypsum',        attn24:  3, attn5:  4, attn6:  5, color: '#94a3b8' },
+  wood_ext:  { label: 'Wood Frame Exterior',     attn24:  5, attn5:  7, attn6:  9, color: '#a16207' },
+  brick:     { label: 'Brick Exterior',          attn24:  8, attn5: 10, attn6: 12, color: '#b45309' },
+  cmu:       { label: 'CMU Block',               attn24: 12, attn5: 15, attn6: 18, color: '#6b7280' },
+  concrete:  { label: 'Reinforced Concrete',     attn24: 20, attn5: 25, attn6: 28, color: '#374151' },
+  glass:     { label: 'Standard Glass',          attn24:  2, attn5:  3, attn6:  4, color: '#38bdf8' },
+  loe_glass: { label: 'Low-E Glass',             attn24:  8, attn5: 12, attn6: 15, color: '#0ea5e9' },
+  metal:     { label: 'Metal / Steel Door',      attn24: 15, attn5: 20, attn6: 22, color: '#78716c' },
+  foil:      { label: 'Foil-backed Insulation',  attn24: 10, attn5: 15, attn6: 17, color: '#fbbf24' },
+};
+
+// ═══════════════════════════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════════════════════════
+
+const state = {
+  // Floor plan
+  planImg: null,
+  planDataUrl: null,
+
+  // Viewport
+  offsetX: 0, offsetY: 0, zoom: 1,
+
+  // Scale: pixels per foot in world coords
+  pixelsPerFoot: null,
+
+  // Data
+  walls: [],          // {id, p1:{x,y}, p2:{x,y}, typeKey}
+  measurements: [],   // {id, gx, gy, cx, cy, r24, r5, r6, ch24, ch5, ch6, snr24, snr5, snr6, notes}
+
+  // Tools
+  activeTool: 'pan',
+  activeWallType: 'drywall',
+  activeBand: '5',
+  gridSizeFt: 20,
+
+  // Drawing state
+  isPanning: false,
+  panStartMouse: null,
+  panStartOffset: null,
+  wallDrawStart: null,   // world coords of wall start point
+  scalePoint1: null,
+  scalePoint2: null,
+  scaleMeasureFt: null,
+  scalePending: false,
+
+  // Selection
+  selectedMeasId: null,
+  selectedCell: null,   // {gx, gy, cx, cy} in world coords
+
+  // Undo stack (walls only for simplicity)
+  undoStack: [],
+
+  // Mouse (screen coords)
+  mouseX: 0, mouseY: 0,
+};
+
+// ═══════════════════════════════════════════════════════════════
+// CANVAS REFS
+// ═══════════════════════════════════════════════════════════════
+
+const cv = {
+  floor:   null, heatmap: null, walls: null,
+  grid:    null, points:  null, ui:    null,
+};
+const ctx = {};
+let canvasWrap;
+
+function initCanvases() {
+  canvasWrap = document.getElementById('canvas-wrap');
+  for (const key of Object.keys(cv)) {
+    cv[key] = document.getElementById('canvas-' + key);
+    ctx[key] = cv[key].getContext('2d');
+  }
+  resizeCanvases();
+  new ResizeObserver(resizeCanvases).observe(canvasWrap);
+}
+
+function resizeCanvases() {
+  const w = canvasWrap.clientWidth;
+  const h = canvasWrap.clientHeight;
+  for (const c of Object.values(cv)) { c.width = w; c.height = h; }
+  redrawAll();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// COORDINATE HELPERS
+// ═══════════════════════════════════════════════════════════════
+
+function worldToScreen(wx, wy) {
+  return { x: wx * state.zoom + state.offsetX, y: wy * state.zoom + state.offsetY };
+}
+function screenToWorld(sx, sy) {
+  return { x: (sx - state.offsetX) / state.zoom, y: (sy - state.offsetY) / state.zoom };
+}
+function snapToGrid(wx, wy) {
+  if (!state.pixelsPerFoot) return { gx: 0, gy: 0, cx: wx, cy: wy };
+  const gsz = state.gridSizeFt * state.pixelsPerFoot;
+  const gx = Math.floor(wx / gsz);
+  const gy = Math.floor(wy / gsz);
+  return { gx, gy, cx: (gx + 0.5) * gsz, cy: (gy + 0.5) * gsz };
+}
+
+// ═══════════════════════════════════════════════════════════════
+// DRAWING
+// ═══════════════════════════════════════════════════════════════
+
+function clearCanvas(key) {
+  ctx[key].clearRect(0, 0, cv[key].width, cv[key].height);
+}
+
+function drawFloorPlan() {
+  clearCanvas('floor');
+  if (!state.planImg) return;
+  const opacity = document.getElementById('layer-plan-opacity').value / 100;
+  const show = document.getElementById('layer-plan').checked;
+  if (!show) return;
+  ctx.floor.save();
+  ctx.floor.globalAlpha = opacity;
+  ctx.floor.drawImage(state.planImg,
+    state.offsetX, state.offsetY,
+    state.planImg.width * state.zoom,
+    state.planImg.height * state.zoom);
+  ctx.floor.restore();
+}
+
+function drawWalls() {
+  clearCanvas('walls');
+  if (!document.getElementById('layer-walls').checked) return;
+  for (const w of state.walls) {
+    const p1s = worldToScreen(w.p1.x, w.p1.y);
+    const p2s = worldToScreen(w.p2.x, w.p2.y);
+    const wt = WALL_TYPES[w.typeKey] || WALL_TYPES.drywall;
+    ctx.walls.save();
+    ctx.walls.strokeStyle = wt.color;
+    ctx.walls.lineWidth = w.typeKey === 'opening' ? 2 : (w.typeKey === 'concrete' || w.typeKey === 'cmu' ? 5 : 3);
+    ctx.walls.lineCap = 'round';
+    if (w.typeKey === 'opening') ctx.walls.setLineDash([6, 4]);
+    ctx.walls.beginPath();
+    ctx.walls.moveTo(p1s.x, p1s.y);
+    ctx.walls.lineTo(p2s.x, p2s.y);
+    ctx.walls.stroke();
+    ctx.walls.restore();
+  }
+}
+
+function drawGrid() {
+  clearCanvas('grid');
+  if (!document.getElementById('layer-grid').checked) return;
+  if (!state.pixelsPerFoot) return;
+  const gsz = state.gridSizeFt * state.pixelsPerFoot;
+  const W = cv.grid.width, H = cv.grid.height;
+  ctx.grid.save();
+  ctx.grid.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.grid.lineWidth = 0.5;
+
+  // vertical lines
+  const startX = Math.floor(-state.offsetX / state.zoom / gsz) * gsz;
+  for (let wx = startX; ; wx += gsz) {
+    const sx = wx * state.zoom + state.offsetX;
+    if (sx > W) break;
+    ctx.grid.beginPath();
+    ctx.grid.moveTo(sx, 0);
+    ctx.grid.lineTo(sx, H);
+    ctx.grid.stroke();
+    // label
+    const col = Math.round(wx / gsz);
+    if (col >= 0) {
+      ctx.grid.fillStyle = 'rgba(255,255,255,0.25)';
+      ctx.grid.font = '10px system-ui';
+      ctx.grid.fillText('C' + col, sx + 2, 12);
+    }
+  }
+
+  // horizontal lines
+  const startY = Math.floor(-state.offsetY / state.zoom / gsz) * gsz;
+  for (let wy = startY; ; wy += gsz) {
+    const sy = wy * state.zoom + state.offsetY;
+    if (sy > H) break;
+    ctx.grid.beginPath();
+    ctx.grid.moveTo(0, sy);
+    ctx.grid.lineTo(W, sy);
+    ctx.grid.stroke();
+    const row = Math.round(wy / gsz);
+    if (row >= 0) {
+      ctx.grid.fillStyle = 'rgba(255,255,255,0.25)';
+      ctx.grid.font = '10px system-ui';
+      ctx.grid.fillText('R' + row, 2, sy + 11);
+    }
+  }
+
+  // highlight selected cell
+  if (state.selectedCell && document.getElementById('layer-grid').checked) {
+    const gsz = state.gridSizeFt * state.pixelsPerFoot;
+    const sx = state.selectedCell.gx * gsz * state.zoom + state.offsetX;
+    const sy = state.selectedCell.gy * gsz * state.zoom + state.offsetY;
+    const sw = gsz * state.zoom;
+    ctx.grid.strokeStyle = 'rgba(59,130,246,0.8)';
+    ctx.grid.lineWidth = 2;
+    ctx.grid.strokeRect(sx, sy, sw, sw);
+    ctx.grid.fillStyle = 'rgba(59,130,246,0.08)';
+    ctx.grid.fillRect(sx, sy, sw, sw);
+  }
+
+  ctx.grid.restore();
+}
+
+function drawPoints() {
+  clearCanvas('points');
+  if (!document.getElementById('layer-points').checked) return;
+  for (const m of state.measurements) {
+    const sc = worldToScreen(m.cx, m.cy);
+    const rssi = getBandRSSI(m, state.activeBand);
+    const col = rssi !== null ? rssiToHex(rssi) : '#888';
+    const isSelected = m.id === state.selectedMeasId;
+
+    ctx.points.save();
+    ctx.points.beginPath();
+    ctx.points.arc(sc.x, sc.y, isSelected ? 10 : 7, 0, Math.PI * 2);
+    ctx.points.fillStyle = col;
+    ctx.points.fill();
+    ctx.points.strokeStyle = isSelected ? '#fff' : 'rgba(0,0,0,0.5)';
+    ctx.points.lineWidth = isSelected ? 2 : 1;
+    ctx.points.stroke();
+
+    if (rssi !== null) {
+      ctx.points.fillStyle = '#fff';
+      ctx.points.font = `bold ${isSelected ? 11 : 10}px 'Courier New'`;
+      ctx.points.textAlign = 'center';
+      ctx.points.textBaseline = 'middle';
+      ctx.points.fillText(rssi, sc.x, sc.y);
+    }
+    ctx.points.restore();
+  }
+}
+
+function drawUIOverlay() {
+  clearCanvas('ui');
+  const W = cv.ui.width, H = cv.ui.height;
+
+  // Scale calibration in progress
+  if (state.scalePending) {
+    if (state.scalePoint1) {
+      const p1s = worldToScreen(state.scalePoint1.x, state.scalePoint1.y);
+      ctx.ui.save();
+      ctx.ui.strokeStyle = '#fbbf24';
+      ctx.ui.fillStyle = '#fbbf24';
+      ctx.ui.lineWidth = 2;
+      ctx.ui.setLineDash([5, 3]);
+      ctx.ui.beginPath();
+      ctx.ui.moveTo(p1s.x, p1s.y);
+      ctx.ui.lineTo(state.mouseX, state.mouseY);
+      ctx.ui.stroke();
+      ctx.ui.beginPath();
+      ctx.ui.arc(p1s.x, p1s.y, 5, 0, Math.PI * 2);
+      ctx.ui.fill();
+      ctx.ui.restore();
+    }
+  }
+
+  // Wall drawing in progress
+  if (state.activeTool === 'wall' && state.wallDrawStart) {
+    const p1s = worldToScreen(state.wallDrawStart.x, state.wallDrawStart.y);
+    const wt = WALL_TYPES[state.activeWallType] || WALL_TYPES.drywall;
+    ctx.ui.save();
+    ctx.ui.strokeStyle = wt.color;
+    ctx.ui.lineWidth = 3;
+    ctx.ui.lineCap = 'round';
+    ctx.ui.setLineDash([4, 3]);
+    ctx.ui.beginPath();
+    ctx.ui.moveTo(p1s.x, p1s.y);
+    ctx.ui.lineTo(state.mouseX, state.mouseY);
+    ctx.ui.stroke();
+    ctx.ui.beginPath();
+    ctx.ui.arc(p1s.x, p1s.y, 5, 0, Math.PI * 2);
+    ctx.ui.fillStyle = wt.color;
+    ctx.ui.fill();
+    ctx.ui.restore();
+  }
+
+  // Hover cell highlight (measure tool)
+  if (state.activeTool === 'measure' && state.pixelsPerFoot && state.planImg) {
+    const world = screenToWorld(state.mouseX, state.mouseY);
+    const cell = snapToGrid(world.x, world.y);
+    const gsz = state.gridSizeFt * state.pixelsPerFoot;
+    const sx = cell.gx * gsz * state.zoom + state.offsetX;
+    const sy = cell.gy * gsz * state.zoom + state.offsetY;
+    const sw = gsz * state.zoom;
+    ctx.ui.save();
+    ctx.ui.fillStyle = 'rgba(59,130,246,0.15)';
+    ctx.ui.fillRect(sx, sy, sw, sw);
+    ctx.ui.strokeStyle = 'rgba(59,130,246,0.6)';
+    ctx.ui.lineWidth = 1.5;
+    ctx.ui.strokeRect(sx, sy, sw, sw);
+    ctx.ui.restore();
+  }
+
+  // Crosshair for wall and scale tools
+  if ((state.activeTool === 'wall' || state.scalePending) && state.planImg) {
+    ctx.ui.save();
+    ctx.ui.strokeStyle = 'rgba(255,255,255,0.3)';
+    ctx.ui.lineWidth = 1;
+    ctx.ui.setLineDash([4, 4]);
+    ctx.ui.beginPath();
+    ctx.ui.moveTo(state.mouseX, 0); ctx.ui.lineTo(state.mouseX, H);
+    ctx.ui.moveTo(0, state.mouseY); ctx.ui.lineTo(W, state.mouseY);
+    ctx.ui.stroke();
+    ctx.ui.restore();
+  }
+}
+
+function redrawAll() {
+  drawFloorPlan();
+  drawHeatmapLayer();
+  drawWalls();
+  drawGrid();
+  drawPoints();
+  drawUIOverlay();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// HEAT MAP
+// ═══════════════════════════════════════════════════════════════
+
+function getBandRSSI(m, band) {
+  const v = band === '2.4' ? m.r24 : band === '5' ? m.r5 : m.r6;
+  return (v !== null && v !== undefined && v !== '') ? parseFloat(v) : null;
+}
+
+function getWallAttn(wall, band) {
+  const wt = WALL_TYPES[wall.typeKey] || WALL_TYPES.drywall;
+  return band === '2.4' ? wt.attn24 : band === '5' ? wt.attn5 : wt.attn6;
+}
+
+function segmentsIntersect(p1, p2, p3, p4) {
+  const d1x = p2.x - p1.x, d1y = p2.y - p1.y;
+  const d2x = p4.x - p3.x, d2y = p4.y - p3.y;
+  const cross = d1x * d2y - d1y * d2x;
+  if (Math.abs(cross) < 1e-10) return false;
+  const dx = p3.x - p1.x, dy = p3.y - p1.y;
+  const t = (dx * d2y - dy * d2x) / cross;
+  const u = (dx * d1y - dy * d1x) / cross;
+  return t > 0.01 && t < 0.99 && u > 0.01 && u < 0.99;
+}
+
+function predictRSSI(wx, wy, activeMeas, band) {
+  if (!activeMeas.length) return null;
+
+  let weightedSum = 0, totalWeight = 0;
+
+  for (const m of activeMeas) {
+    const rssi = getBandRSSI(m, band);
+    if (rssi === null) continue;
+
+    const dx = wx - m.cx, dy = wy - m.cy;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist < 0.5) return rssi;
+
+    // Wall attenuation along the ray
+    let wallAttn = 0;
+    for (const w of state.walls) {
+      if (segmentsIntersect({ x: wx, y: wy }, { x: m.cx, y: m.cy }, w.p1, w.p2)) {
+        wallAttn += getWallAttn(w, band);
+      }
+    }
+
+    // Convert attenuation to effective distance multiplier
+    // Every 6 dB of wall loss roughly doubles the perceived distance
+    const wallMult = Math.pow(10, wallAttn / 20);
+    const effDist = dist * wallMult;
+
+    const weight = 1 / (effDist * effDist);
+    weightedSum += weight * rssi;
+    totalWeight += weight;
+  }
+
+  return totalWeight > 0 ? weightedSum / totalWeight : null;
+}
+
+function rssiToRGB(rssi) {
+  if (rssi === null) return null;
+  if (rssi > -55)  return [0,   230, 118]; // excellent - bright green
+  if (rssi > -65)  return [118, 255,   3]; // good - yellow-green
+  if (rssi > -72)  return [255, 234,   0]; // fair - yellow
+  if (rssi > -80)  return [255, 145,   0]; // poor - orange
+  if (rssi > -90)  return [255,  23,  68]; // very poor - red
+  return               [74,    0,   0]; // no signal - dark red
+}
+
+function rssiToHex(rssi) {
+  const rgb = rssiToRGB(rssi);
+  if (!rgb) return '#888';
+  return '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('');
+}
+
+function generateHeatmap() {
+  clearCanvas('heatmap');
+  if (!state.pixelsPerFoot || !state.planImg) return;
+
+  const band = state.activeBand;
+  const activeMeas = state.measurements.filter(m => getBandRSSI(m, band) !== null);
+  if (!activeMeas.length) return;
+
+  const W = cv.heatmap.width, H = cv.heatmap.height;
+  const opacity = document.getElementById('layer-heatmap-opacity').value / 100;
+
+  // Step size: ~quarter of a grid cell in screen pixels, min 4px
+  const gridPxScreen = state.gridSizeFt * state.pixelsPerFoot * state.zoom;
+  const step = Math.max(4, Math.round(gridPxScreen / 8));
+
+  const imgData = ctx.heatmap.createImageData(W, H);
+  const data = imgData.data;
+
+  for (let sy = 0; sy < H; sy += step) {
+    for (let sx = 0; sx < W; sx += step) {
+      const world = screenToWorld(sx, sy);
+      const rssi = predictRSSI(world.x, world.y, activeMeas, band);
+      if (rssi === null) continue;
+
+      const rgb = rssiToRGB(rssi);
+      if (!rgb) continue;
+
+      const alpha = Math.round(opacity * 200); // max 200/255 so plan shows through
+
+      for (let dy = 0; dy < step && sy + dy < H; dy++) {
+        for (let dx = 0; dx < step && sx + dx < W; dx++) {
+          const i = ((sy + dy) * W + (sx + dx)) * 4;
+          data[i]     = rgb[0];
+          data[i + 1] = rgb[1];
+          data[i + 2] = rgb[2];
+          data[i + 3] = alpha;
+        }
+      }
+    }
+  }
+
+  ctx.heatmap.putImageData(imgData, 0, 0);
+}
+
+function drawHeatmapLayer() {
+  // Just shows whatever is on the heatmap canvas (generated separately)
+  if (!document.getElementById('layer-heatmap').checked) {
+    clearCanvas('heatmap');
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// TOOL HANDLERS
+// ═══════════════════════════════════════════════════════════════
+
+function handleMouseDown(e) {
+  const rect = cv.ui.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+
+  if (e.button === 2) {
+    // Right-click cancels wall drawing
+    if (state.activeTool === 'wall') state.wallDrawStart = null;
+    drawUIOverlay();
+    return;
+  }
+
+  if (state.activeTool === 'pan' || e.button === 1) {
+    state.isPanning = true;
+    state.panStartMouse = { x: sx, y: sy };
+    state.panStartOffset = { x: state.offsetX, y: state.offsetY };
+    cv.ui.style.cursor = 'grabbing';
+    return;
+  }
+
+  if (state.scalePending) {
+    const world = screenToWorld(sx, sy);
+    if (!state.scalePoint1) {
+      state.scalePoint1 = world;
+      document.getElementById('scale-status').textContent = 'Point 1 set. Click the second point.';
+    } else {
+      state.scalePoint2 = world;
+      finishScaleCalibration();
+    }
+    return;
+  }
+
+  if (state.activeTool === 'wall' && state.planImg) {
+    const world = screenToWorld(sx, sy);
+    if (!state.wallDrawStart) {
+      state.wallDrawStart = world;
+    } else {
+      addWall(state.wallDrawStart, world, state.activeWallType);
+      state.wallDrawStart = world; // chain segments
+    }
+    return;
+  }
+
+  if (state.activeTool === 'measure' && state.planImg) {
+    if (!state.pixelsPerFoot) {
+      alert('Set the scale first (Toolbar → Set Scale).');
+      return;
+    }
+    const world = screenToWorld(sx, sy);
+    const cell = snapToGrid(world.x, world.y);
+    selectCell(cell);
+    return;
+  }
+
+  if (state.activeTool === 'erase' && state.planImg) {
+    const world = screenToWorld(sx, sy);
+    eraseAt(world.x, world.y);
+    return;
+  }
+}
+
+function handleMouseMove(e) {
+  const rect = cv.ui.getBoundingClientRect();
+  state.mouseX = e.clientX - rect.left;
+  state.mouseY = e.clientY - rect.top;
+
+  if (state.isPanning) {
+    state.offsetX = state.panStartOffset.x + (state.mouseX - state.panStartMouse.x);
+    state.offsetY = state.panStartOffset.y + (state.mouseY - state.panStartMouse.y);
+    redrawAll();
+    return;
+  }
+
+  // Update status bar coords
+  const world = screenToWorld(state.mouseX, state.mouseY);
+  const ftx = state.pixelsPerFoot ? (world.x / state.pixelsPerFoot).toFixed(0) : '—';
+  const fty = state.pixelsPerFoot ? (world.y / state.pixelsPerFoot).toFixed(0) : '—';
+  document.getElementById('sb-coords').textContent = `X: ${ftx}ft  Y: ${fty}ft`;
+
+  if (state.pixelsPerFoot) {
+    const cell = snapToGrid(world.x, world.y);
+    document.getElementById('sb-cell').textContent = `Cell C${cell.gx}R${cell.gy}`;
+  }
+
+  drawUIOverlay();
+}
+
+function handleMouseUp(e) {
+  if (state.isPanning) {
+    state.isPanning = false;
+    cv.ui.style.cursor = getCursor();
+  }
+}
+
+function handleWheel(e) {
+  e.preventDefault();
+  const rect = cv.ui.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const delta = e.deltaY > 0 ? 0.9 : 1.1;
+  const newZoom = Math.max(0.1, Math.min(10, state.zoom * delta));
+  state.offsetX = mx - (mx - state.offsetX) * (newZoom / state.zoom);
+  state.offsetY = my - (my - state.offsetY) * (newZoom / state.zoom);
+  state.zoom = newZoom;
+  document.getElementById('sb-scale').textContent =
+    state.pixelsPerFoot ? `Scale set · zoom ${(state.zoom * 100).toFixed(0)}%` : 'Scale: not set';
+  redrawAll();
+}
+
+function getCursor() {
+  if (state.activeTool === 'pan') return 'grab';
+  if (state.activeTool === 'erase') return 'cell';
+  return 'crosshair';
+}
+
+// ═══════════════════════════════════════════════════════════════
+// WALL OPERATIONS
+// ═══════════════════════════════════════════════════════════════
+
+function addWall(p1, p2, typeKey) {
+  const wall = { id: Date.now() + Math.random(), p1: {...p1}, p2: {...p2}, typeKey };
+  state.walls.push(wall);
+  state.undoStack.push({ type: 'wall', id: wall.id });
+  updateStats();
+  drawWalls();
+}
+
+function eraseAt(wx, wy) {
+  const hitRadius = 8 / state.zoom;
+
+  // Check walls (distance from point to segment)
+  for (let i = state.walls.length - 1; i >= 0; i--) {
+    const w = state.walls[i];
+    if (pointToSegmentDist(wx, wy, w.p1.x, w.p1.y, w.p2.x, w.p2.y) < hitRadius) {
+      state.walls.splice(i, 1);
+      updateStats();
+      drawWalls();
+      return;
+    }
+  }
+
+  // Check measurements
+  for (let i = state.measurements.length - 1; i >= 0; i--) {
+    const m = state.measurements[i];
+    const d = Math.sqrt((wx - m.cx) ** 2 + (wy - m.cy) ** 2);
+    if (d < hitRadius * 3) {
+      if (state.selectedMeasId === m.id) { state.selectedMeasId = null; state.selectedCell = null; hideMeasForm(); }
+      state.measurements.splice(i, 1);
+      updateStats();
+      updateMeasList();
+      drawPoints();
+      drawGrid();
+      return;
+    }
+  }
+}
+
+function pointToSegmentDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.sqrt((px - x1) ** 2 + (py - y1) ** 2);
+  let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  return Math.sqrt((px - (x1 + t * dx)) ** 2 + (py - (y1 + t * dy)) ** 2);
+}
+
+// ═══════════════════════════════════════════════════════════════
+// SCALE CALIBRATION
+// ═══════════════════════════════════════════════════════════════
+
+function startScaleCalibration() {
+  const ft = parseFloat(document.getElementById('scale-dist-ft').value);
+  if (!ft || ft <= 0) { alert('Enter a distance in feet first.'); return; }
+  state.scaleMeasureFt = ft;
+  state.scalePoint1 = null;
+  state.scalePoint2 = null;
+  state.scalePending = true;
+  document.getElementById('modal-scale').style.display = 'none';
+  document.getElementById('scale-status').textContent = 'Click the FIRST point on the floor plan.';
+  setActiveTool('pan'); // allow pan while calibrating
+  cv.ui.style.cursor = 'crosshair';
+  document.getElementById('sb-hint').textContent = 'Scale: click first point…';
+}
+
+function finishScaleCalibration() {
+  const p1 = state.scalePoint1, p2 = state.scalePoint2;
+  const dist = Math.sqrt((p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2);
+  state.pixelsPerFoot = dist / state.scaleMeasureFt;
+  state.scalePending = false;
+  state.scalePoint1 = null;
+  state.scalePoint2 = null;
+  cv.ui.style.cursor = getCursor();
+  document.getElementById('stat-scale').textContent =
+    state.pixelsPerFoot.toFixed(2) + ' px/ft';
+  document.getElementById('sb-scale').textContent =
+    `Scale: ${state.pixelsPerFoot.toFixed(1)} px/ft`;
+  document.getElementById('sb-hint').textContent = 'Scale set. Use Draw Wall (W) or Enter Reading (M).';
+  redrawAll();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MEASUREMENT FORM
+// ═══════════════════════════════════════════════════════════════
+
+function selectCell(cell) {
+  state.selectedCell = cell;
+  // Check if there's already a measurement here
+  const existing = state.measurements.find(m => m.gx === cell.gx && m.gy === cell.gy);
+  state.selectedMeasId = existing ? existing.id : null;
+  showMeasForm(cell, existing);
+  drawGrid();
+  drawPoints();
+}
+
+function showMeasForm(cell, existing) {
+  document.getElementById('cell-label').innerHTML =
+    `Cell <strong>C${cell.gx} R${cell.gy}</strong>`;
+  document.getElementById('meas-form').style.display = '';
+  document.getElementById('f-rssi-24').value = existing?.r24 ?? '';
+  document.getElementById('f-ch-24').value   = existing?.ch24 ?? '';
+  document.getElementById('f-snr-24').value  = existing?.snr24 ?? '';
+  document.getElementById('f-rssi-5').value  = existing?.r5 ?? '';
+  document.getElementById('f-ch-5').value    = existing?.ch5 ?? '';
+  document.getElementById('f-snr-5').value   = existing?.snr5 ?? '';
+  document.getElementById('f-rssi-6').value  = existing?.r6 ?? '';
+  document.getElementById('f-ch-6').value    = existing?.ch6 ?? '';
+  document.getElementById('f-snr-6').value   = existing?.snr6 ?? '';
+  document.getElementById('f-notes').value   = existing?.notes ?? '';
+  document.getElementById('f-rssi-24').focus();
+}
+
+function hideMeasForm() {
+  document.getElementById('meas-form').style.display = 'none';
+  document.getElementById('cell-label').textContent =
+    'Select a grid square with the Enter Reading tool (M)';
+}
+
+function saveMeasurement() {
+  if (!state.selectedCell) return;
+  const cell = state.selectedCell;
+
+  const r24 = document.getElementById('f-rssi-24').value.trim();
+  const r5  = document.getElementById('f-rssi-5').value.trim();
+  const r6  = document.getElementById('f-rssi-6').value.trim();
+
+  if (!r24 && !r5 && !r6) {
+    alert('Enter at least one RSSI reading.');
+    return;
+  }
+
+  const existing = state.measurements.find(m => m.gx === cell.gx && m.gy === cell.gy);
+  if (existing) {
+    existing.r24   = r24 || null; existing.ch24  = document.getElementById('f-ch-24').value || null;
+    existing.snr24 = document.getElementById('f-snr-24').value || null;
+    existing.r5    = r5  || null; existing.ch5   = document.getElementById('f-ch-5').value  || null;
+    existing.snr5  = document.getElementById('f-snr-5').value  || null;
+    existing.r6    = r6  || null; existing.ch6   = document.getElementById('f-ch-6').value  || null;
+    existing.snr6  = document.getElementById('f-snr-6').value  || null;
+    existing.notes = document.getElementById('f-notes').value;
+  } else {
+    state.measurements.push({
+      id:    Date.now() + Math.random(),
+      gx: cell.gx, gy: cell.gy,
+      cx: cell.cx, cy: cell.cy,
+      r24:   r24 || null,  ch24:  document.getElementById('f-ch-24').value  || null,
+      snr24: document.getElementById('f-snr-24').value || null,
+      r5:    r5  || null,  ch5:   document.getElementById('f-ch-5').value   || null,
+      snr5:  document.getElementById('f-snr-5').value  || null,
+      r6:    r6  || null,  ch6:   document.getElementById('f-ch-6').value   || null,
+      snr6:  document.getElementById('f-snr-6').value  || null,
+      notes: document.getElementById('f-notes').value,
+    });
+  }
+
+  updateStats();
+  updateMeasList();
+  drawPoints();
+
+  // Auto-advance: move to the next cell to the right
+  if (state.pixelsPerFoot && state.activeTool === 'measure') {
+    const gsz = state.gridSizeFt * state.pixelsPerFoot;
+    const nextCell = { gx: cell.gx + 1, gy: cell.gy, cx: cell.cx + gsz, cy: cell.cy };
+    state.selectedCell = nextCell;
+    showMeasForm(nextCell, state.measurements.find(m => m.gx === nextCell.gx && m.gy === nextCell.gy));
+    drawGrid();
+  }
+}
+
+function deleteSelectedMeasurement() {
+  if (!state.selectedCell) return;
+  const idx = state.measurements.findIndex(m => m.gx === state.selectedCell.gx && m.gy === state.selectedCell.gy);
+  if (idx !== -1) state.measurements.splice(idx, 1);
+  state.selectedMeasId = null;
+  updateStats();
+  updateMeasList();
+  drawPoints();
+  drawGrid();
+  hideMeasForm();
+  state.selectedCell = null;
+}
+
+// ═══════════════════════════════════════════════════════════════
+// UI HELPERS
+// ═══════════════════════════════════════════════════════════════
+
+function setActiveTool(tool) {
+  state.activeTool = tool;
+  state.wallDrawStart = null;
+  document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
+  cv.ui.style.cursor = getCursor();
+  document.getElementById('sb-tool').textContent = 'Tool: ' + { pan: 'Pan', wall: 'Draw Wall', measure: 'Enter Reading', erase: 'Erase' }[tool];
+
+  const hints = {
+    pan:     'Click+drag to pan  ·  Scroll to zoom',
+    wall:    'Click to start wall segment  ·  Click to end  ·  Right-click to cancel',
+    measure: 'Click a grid square to enter RSSI readings  ·  Enter saves and advances',
+    erase:   'Click a wall segment or measurement dot to delete it',
+  };
+  document.getElementById('sb-hint').textContent = hints[tool] || '';
+}
+
+function updateStats() {
+  document.getElementById('stat-count').textContent = state.measurements.length;
+  document.getElementById('stat-walls').textContent = state.walls.length;
+  document.getElementById('meas-count').textContent = state.measurements.length;
+
+  const band = state.activeBand;
+  const vals = state.measurements.map(m => getBandRSSI(m, band)).filter(v => v !== null);
+  if (vals.length) {
+    document.getElementById('stat-best').textContent  = Math.max(...vals) + ' dBm';
+    document.getElementById('stat-worst').textContent = Math.min(...vals) + ' dBm';
+  } else {
+    document.getElementById('stat-best').textContent  = '—';
+    document.getElementById('stat-worst').textContent = '—';
+  }
+}
+
+function updateMeasList() {
+  const list = document.getElementById('meas-list');
+  list.innerHTML = '';
+  for (const m of state.measurements) {
+    const div = document.createElement('div');
+    div.className = 'meas-entry' + (m.id === state.selectedMeasId ? ' selected' : '');
+    div.innerHTML = `
+      <div class="meas-loc">C${m.gx} R${m.gy}${m.notes ? ' · ' + m.notes : ''}</div>
+      <div class="meas-vals">
+        ${m.r24 ? `<span class="meas-val"><span class="lbl">2.4G </span>${m.r24} dBm</span>` : ''}
+        ${m.r5  ? `<span class="meas-val"><span class="lbl">5G </span>${m.r5} dBm</span>` : ''}
+        ${m.r6  ? `<span class="meas-val"><span class="lbl">6G </span>${m.r6} dBm</span>` : ''}
+      </div>`;
+    div.addEventListener('click', () => {
+      state.selectedMeasId = m.id;
+      state.selectedCell = { gx: m.gx, gy: m.gy, cx: m.cx, cy: m.cy };
+      setActiveTool('measure');
+      showMeasForm({ gx: m.gx, gy: m.gy, cx: m.cx, cy: m.cy }, m);
+      updateMeasList();
+      drawPoints();
+      drawGrid();
+      // Pan to the measurement
+      const sc = worldToScreen(m.cx, m.cy);
+      const W = cv.ui.width, H = cv.ui.height;
+      state.offsetX += W / 2 - sc.x;
+      state.offsetY += H / 2 - sc.y;
+      redrawAll();
+    });
+    list.appendChild(div);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// FILE OPERATIONS (via Electron API)
+// ═══════════════════════════════════════════════════════════════
+
+async function loadFloorPlan() {
+  const result = await window.electronAPI.openImage();
+  if (!result) return;
+  const img = new Image();
+  img.onload = () => {
+    state.planImg = img;
+    state.planDataUrl = result.dataUrl;
+    // Fit to window
+    fitPlanToWindow();
+    document.getElementById('canvas-placeholder').classList.add('hidden');
+    document.getElementById('sb-hint').textContent = 'Set scale before entering measurements  ·  Toolbar → Set Scale';
+    redrawAll();
+  };
+  img.src = result.dataUrl;
+}
+
+function fitPlanToWindow() {
+  if (!state.planImg) return;
+  const W = cv.floor.width, H = cv.floor.height;
+  const pad = 40;
+  const scaleX = (W - pad * 2) / state.planImg.width;
+  const scaleY = (H - pad * 2) / state.planImg.height;
+  state.zoom = Math.min(scaleX, scaleY);
+  state.offsetX = (W - state.planImg.width * state.zoom) / 2;
+  state.offsetY = (H - state.planImg.height * state.zoom) / 2;
+}
+
+async function saveProject() {
+  const data = {
+    version: 1,
+    planDataUrl: state.planDataUrl,
+    pixelsPerFoot: state.pixelsPerFoot,
+    gridSizeFt: state.gridSizeFt,
+    walls: state.walls,
+    measurements: state.measurements,
+    viewport: { offsetX: state.offsetX, offsetY: state.offsetY, zoom: state.zoom },
+  };
+  const ok = await window.electronAPI.saveProject(data);
+  if (ok) document.getElementById('sb-hint').textContent = 'Project saved.';
+}
+
+async function openProject() {
+  const data = await window.electronAPI.openProject();
+  if (!data) return;
+
+  state.walls        = data.walls || [];
+  state.measurements = data.measurements || [];
+  state.pixelsPerFoot = data.pixelsPerFoot || null;
+  state.gridSizeFt   = data.gridSizeFt || 20;
+  document.getElementById('grid-size-input').value = state.gridSizeFt;
+
+  if (data.viewport) {
+    state.offsetX = data.viewport.offsetX;
+    state.offsetY = data.viewport.offsetY;
+    state.zoom    = data.viewport.zoom;
+  }
+
+  if (data.planDataUrl) {
+    const img = new Image();
+    img.onload = () => {
+      state.planImg = img;
+      state.planDataUrl = data.planDataUrl;
+      document.getElementById('canvas-placeholder').classList.add('hidden');
+      updateStats();
+      updateMeasList();
+      redrawAll();
+    };
+    img.src = data.planDataUrl;
+  } else {
+    updateStats();
+    updateMeasList();
+    redrawAll();
+  }
+
+  if (state.pixelsPerFoot) {
+    document.getElementById('stat-scale').textContent = state.pixelsPerFoot.toFixed(2) + ' px/ft';
+    document.getElementById('sb-scale').textContent = `Scale: ${state.pixelsPerFoot.toFixed(1)} px/ft`;
+  }
+}
+
+async function exportPNG() {
+  // Composite all visible layers onto one offscreen canvas
+  const W = cv.floor.width, H = cv.floor.height;
+  const off = document.createElement('canvas');
+  off.width = W; off.height = H;
+  const octx = off.getContext('2d');
+
+  octx.fillStyle = '#1a1d26';
+  octx.fillRect(0, 0, W, H);
+
+  if (document.getElementById('layer-plan').checked)    octx.drawImage(cv.floor, 0, 0);
+  if (document.getElementById('layer-heatmap').checked) octx.drawImage(cv.heatmap, 0, 0);
+  if (document.getElementById('layer-walls').checked)   octx.drawImage(cv.walls, 0, 0);
+  if (document.getElementById('layer-grid').checked)    octx.drawImage(cv.grid, 0, 0);
+  if (document.getElementById('layer-points').checked)  octx.drawImage(cv.points, 0, 0);
+
+  const dataUrl = off.toDataURL('image/png');
+  await window.electronAPI.exportPNG(dataUrl);
+}
+
+async function printView() {
+  await window.electronAPI.print();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// WALL TYPE LIST
+// ═══════════════════════════════════════════════════════════════
+
+function buildWallTypeList() {
+  const list = document.getElementById('wall-type-list');
+  for (const [key, wt] of Object.entries(WALL_TYPES)) {
+    const div = document.createElement('div');
+    div.className = 'wall-item' + (key === state.activeWallType ? ' selected' : '');
+    div.dataset.key = key;
+    div.innerHTML = `
+      <div class="wall-swatch" style="background:${wt.color}"></div>
+      <span class="wall-name">${wt.label}</span>
+      <span class="wall-attn">${wt.attn5}dB</span>`;
+    div.addEventListener('click', () => {
+      state.activeWallType = key;
+      document.querySelectorAll('.wall-item').forEach(el => el.classList.toggle('selected', el.dataset.key === key));
+      if (state.activeTool !== 'wall') setActiveTool('wall');
+    });
+    list.appendChild(div);
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// KEYBOARD SHORTCUTS
+// ═══════════════════════════════════════════════════════════════
+
+function handleKeyDown(e) {
+  const tag = document.activeElement.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveMeasurement(); }
+    return;
+  }
+
+  if (e.key === 'Escape') {
+    state.wallDrawStart = null;
+    state.scalePending = false;
+    state.selectedCell = null;
+    state.selectedMeasId = null;
+    hideMeasForm();
+    drawGrid();
+    drawPoints();
+    drawUIOverlay();
+  }
+  if (e.key === 'v' || e.key === 'V') setActiveTool('pan');
+  if (e.key === 'w' || e.key === 'W') setActiveTool('wall');
+  if (e.key === 'm' || e.key === 'M') setActiveTool('measure');
+  if (e.key === 'e' || e.key === 'E') setActiveTool('erase');
+
+  if (e.ctrlKey) {
+    if (e.key === 'z' || e.key === 'Z') {
+      e.preventDefault();
+      if (state.undoStack.length) {
+        const last = state.undoStack.pop();
+        if (last.type === 'wall') {
+          state.walls = state.walls.filter(w => w.id !== last.id);
+          updateStats(); drawWalls();
+        }
+      }
+    }
+    if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomAround(cv.ui.width/2, cv.ui.height/2, 1.2); }
+    if (e.key === '-') { e.preventDefault(); zoomAround(cv.ui.width/2, cv.ui.height/2, 0.85); }
+    if (e.key === '0') { e.preventDefault(); fitPlanToWindow(); redrawAll(); }
+  }
+
+  if (e.key === 'F5') { e.preventDefault(); generateHeatmap(); }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (state.selectedCell) deleteSelectedMeasurement();
+  }
+}
+
+function zoomAround(cx, cy, factor) {
+  const newZoom = Math.max(0.1, Math.min(10, state.zoom * factor));
+  state.offsetX = cx - (cx - state.offsetX) * (newZoom / state.zoom);
+  state.offsetY = cy - (cy - state.offsetY) * (newZoom / state.zoom);
+  state.zoom = newZoom;
+  redrawAll();
+}
+
+// ═══════════════════════════════════════════════════════════════
+// MENU EVENT WIRING
+// ═══════════════════════════════════════════════════════════════
+
+function wireMenuEvents() {
+  const api = window.electronAPI;
+  api.onMenu('menu:loadPlan',          () => loadFloorPlan());
+  api.onMenu('menu:openProject',       () => openProject());
+  api.onMenu('menu:saveProject',       () => saveProject());
+  api.onMenu('menu:exportPNG',         () => exportPNG());
+  api.onMenu('menu:print',             () => printView());
+  api.onMenu('menu:undo',              () => handleKeyDown({ ctrlKey: true, key: 'z', preventDefault: () => {} }));
+  api.onMenu('menu:deleteSelected',    () => deleteSelectedMeasurement());
+  api.onMenu('menu:clearMeasurements', () => { if (confirm('Delete all measurements?')) { state.measurements=[]; updateStats(); updateMeasList(); hideMeasForm(); drawPoints(); }});
+  api.onMenu('menu:clearWalls',        () => { if (confirm('Delete all walls?')) { state.walls=[]; updateStats(); drawWalls(); }});
+  api.onMenu('menu:zoomIn',            () => zoomAround(cv.ui.width/2, cv.ui.height/2, 1.2));
+  api.onMenu('menu:zoomOut',           () => zoomAround(cv.ui.width/2, cv.ui.height/2, 0.85));
+  api.onMenu('menu:fitWindow',         () => { fitPlanToWindow(); redrawAll(); });
+  api.onMenu('menu:generateHeatmap',   () => generateHeatmap());
+  api.onMenu('menu:shortcuts',         () => { document.getElementById('modal-shortcuts').style.display = 'flex'; });
+}
+
+// ═══════════════════════════════════════════════════════════════
+// INIT
+// ═══════════════════════════════════════════════════════════════
+
+document.addEventListener('DOMContentLoaded', () => {
+  initCanvases();
+  buildWallTypeList();
+  wireMenuEvents();
+
+  // Canvas events
+  cv.ui.addEventListener('mousedown',  handleMouseDown);
+  cv.ui.addEventListener('mousemove',  handleMouseMove);
+  cv.ui.addEventListener('mouseup',    handleMouseUp);
+  cv.ui.addEventListener('wheel',      handleWheel, { passive: false });
+  cv.ui.addEventListener('contextmenu', e => e.preventDefault());
+  cv.ui.style.cursor = 'grab';
+
+  // Toolbar buttons
+  document.getElementById('btn-load-plan').addEventListener('click', loadFloorPlan);
+  document.getElementById('btn-load-plan-2').addEventListener('click', loadFloorPlan);
+  document.getElementById('btn-set-scale').addEventListener('click', () => {
+    document.getElementById('modal-scale').style.display = 'flex';
+  });
+  document.getElementById('btn-gen-heatmap').addEventListener('click', generateHeatmap);
+  document.getElementById('btn-clear-heatmap').addEventListener('click', () => { clearCanvas('heatmap'); });
+  document.getElementById('btn-export-png').addEventListener('click', exportPNG);
+  document.getElementById('btn-print').addEventListener('click', printView);
+  document.getElementById('btn-save-project').addEventListener('click', saveProject);
+  document.getElementById('btn-open-project').addEventListener('click', openProject);
+
+  // Band selector
+  document.getElementById('band-select').addEventListener('change', e => {
+    state.activeBand = e.target.value;
+    updateStats();
+    drawPoints();
+  });
+
+  // Grid size
+  document.getElementById('grid-size-input').addEventListener('change', e => {
+    const v = parseInt(e.target.value);
+    if (v >= 5 && v <= 200) { state.gridSizeFt = v; redrawAll(); }
+  });
+
+  // Tool buttons
+  document.querySelectorAll('.tool-btn').forEach(btn => {
+    btn.addEventListener('click', () => setActiveTool(btn.dataset.tool));
+  });
+
+  // Layer toggles
+  ['layer-plan','layer-walls','layer-grid','layer-heatmap','layer-points'].forEach(id => {
+    document.getElementById(id).addEventListener('change', redrawAll);
+  });
+  document.getElementById('layer-plan-opacity').addEventListener('input', drawFloorPlan);
+  document.getElementById('layer-heatmap-opacity').addEventListener('input', generateHeatmap);
+
+  // Measurement form
+  document.getElementById('btn-save-meas').addEventListener('click', saveMeasurement);
+  document.getElementById('btn-delete-meas').addEventListener('click', deleteSelectedMeasurement);
+
+  // Scale modal
+  document.getElementById('btn-set-scale').addEventListener('click', () => {
+    if (!state.planImg) { alert('Load a floor plan first.'); return; }
+    document.getElementById('modal-scale').style.display = 'flex';
+  });
+  document.getElementById('scale-start').addEventListener('click', startScaleCalibration);
+  document.getElementById('scale-cancel').addEventListener('click', () => {
+    document.getElementById('modal-scale').style.display = 'none';
+    state.scalePending = false;
+  });
+
+  // Shortcuts modal
+  document.getElementById('shortcuts-close').addEventListener('click', () => {
+    document.getElementById('modal-shortcuts').style.display = 'none';
+  });
+
+  // Keyboard
+  document.addEventListener('keydown', handleKeyDown);
+
+  // Initial stats
+  updateStats();
+});
