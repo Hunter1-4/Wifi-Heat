@@ -1,6 +1,6 @@
 {
   "name": "wifi-heatmapper",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "WiFi signal strength heat map tool for field surveys",
   "author": "Hunter1-4",
   "main": "main.js",

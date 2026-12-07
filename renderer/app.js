@@ -94,6 +94,8 @@ const state = {
   pixelsPerFoot: null,
   pxPerInch: null,       // plan pixels per paper inch (PDF plans only)
   scaleLabel: '',
+  scaleConfirmed: false, // false while the scale is only a guess
+  pendingTool: null,     // tool to return to once setup is done
   ruler: null,           // {p1, p2} for the Measure tool
   trace: null,           // corners while the user traces the exterior walls
   perimeter: null,       // finished exterior outline, world coords
@@ -451,6 +453,7 @@ function drawAPs() {
 }
 
 function redrawAll() {
+  updateSteps();
   drawLogo();
   updateScrollbars();
   drawFloorPlan();
@@ -691,15 +694,18 @@ function renderHeatmap(sample) {
   octx.putImageData(imgData, 0, 0);
   heatmapImage = off;
   drawHeatmapLayer();
+  updateSteps();
 }
 
 function clearHeatmap() {
   heatmapImage = null;
   clearCanvas('heatmap');
+  updateSteps();
 }
 
 function generateHeatmap() {
   clearHeatmap();
+  if (!requireSetup()) return;
   if (!state.planImg || !state.pixelsPerFoot) {
     alert('Load a floor plan and set the scale first.');
     return;
@@ -790,7 +796,6 @@ function generatePredictiveHeatmap() {
     alert('Place at least one AP first (Place AP tool, key A).');
     return;
   }
-  if (!state.perimeter) { openWallsDialog(); return; }
   const band = state.activeBand;
   renderHeatmap((wx, wy) => predictiveRSSI_AP(wx, wy, state.apPlacements, band));
 }
@@ -1106,6 +1111,7 @@ function applyScaleAndMeasure() {
   setScale(state.pxPerInch / feetPerInch, label);
   document.getElementById('modal-scale').style.display = 'none';
   setActiveTool('ruler');
+  confirmScale();
 }
 
 function formatFeet(feet) {
@@ -1124,6 +1130,7 @@ function finishScaleCalibration() {
   state.scalePoint1 = null;
   state.scalePoint2 = null;
   cv.ui.style.cursor = getCursor();
+  confirmScale();
   document.getElementById('sb-hint').textContent = 'Scale set. Use Enter Reading (M) or Place AP (A).';
   redrawAll();
 }
@@ -1243,7 +1250,62 @@ function deleteSelectedMeasurement() {
 // UI HELPERS
 // ═══════════════════════════════════════════════════════════════
 
+// Readings and APs mean nothing without a real scale and the walls, so ask
+// for whichever step is missing
+function requireSetup(tool) {
+  if (!state.planImg) { alert('Step 1: load a floor plan first.'); return false; }
+  if (!state.scaleConfirmed) {
+    state.pendingTool = tool || null;
+    openScaleDialog();
+    return false;
+  }
+  if (!state.perimeter) {
+    state.pendingTool = tool || null;
+    openWallsDialog();
+    return false;
+  }
+  return true;
+}
+
+function confirmScale() {
+  state.scaleConfirmed = true;
+  updateSteps();
+  // carry on to the walls if that was where we were headed
+  if (state.pendingTool && !state.perimeter) openWallsDialog();
+  else if (state.pendingTool) { const tool = state.pendingTool; state.pendingTool = null; setActiveTool(tool); }
+}
+
+function updateSteps() {
+  const box = document.getElementById('steps');
+  if (!box) return;
+  const survey = state.appMode === 'survey';
+  const steps = [
+    ['Load plan', !!state.planImg, loadFloorPlan],
+    ['Set scale', state.scaleConfirmed, openScaleDialog],
+    ['Trace exterior walls', !!state.perimeter, openWallsDialog],
+    survey ? ['Enter readings', state.measurements.length > 0, () => setActiveTool('measure')]
+           : ['Place APs', state.apPlacements.length > 0, () => setActiveTool('placeap')],
+  ];
+  if (survey) steps.push(['Generate heat map', !!heatmapImage, generateHeatmap]);
+  const next = steps.findIndex(step => !step[1]);
+
+  box.style.display = state.planImg ? 'flex' : 'none';
+  box.innerHTML = '';
+  steps.forEach(([label, done, action], i) => {
+    const button = document.createElement('button');
+    button.className = 'step' + (done ? ' done' : '') + (i === next ? ' next' : '');
+    button.textContent = `${done ? '✓' : i + 1}  ${label}`;
+    button.onclick = () => {
+      state.pendingTool = null;
+      if (i > 2 && !requireSetup(i === 3 ? (survey ? 'measure' : 'placeap') : null)) return;
+      action();
+    };
+    box.appendChild(button);
+  });
+}
+
 function setActiveTool(tool) {
+  if ((tool === 'measure' || tool === 'placeap') && !requireSetup(tool)) return;
   state.activeTool = tool;
   state.wallDrawStart = null;
   state.ruler = null;
@@ -1263,6 +1325,7 @@ function setActiveTool(tool) {
 }
 
 function updateStats() {
+  updateSteps();
   document.getElementById('stat-count').textContent = state.measurements.length;
   document.getElementById('stat-walls').textContent = state.walls.length;
   document.getElementById('meas-count').textContent = state.measurements.length;
@@ -1372,6 +1435,7 @@ function deleteSelectedAP() {
 }
 
 function updateAPStats() {
+  updateSteps();
   document.getElementById('ap-count').textContent = state.apPlacements.length;
 }
 
@@ -1429,7 +1493,6 @@ function setMode(mode) {
 
   clearHeatmap();
   redrawAll();
-  if (!isSurvey && state.planImg && !state.perimeter) openWallsDialog();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1537,6 +1600,8 @@ async function showFloorPlan(result) {
     state.trace = null;
     state.perimeter = null;
     state.pxPerInch = result.pxPerInch || null;
+    state.scaleConfirmed = false;
+    state.pendingTool = null;
     state.ruler = null;
     if (state.pxPerInch) setScale(state.pxPerInch / DEFAULT_SCALE_FT_PER_IN, '1/8" = 1\' (check this)');
     else setScale(img.width / GUESS_IMAGE_WIDTH_FT, `guess: plan is ${GUESS_IMAGE_WIDTH_FT} ft wide`);
@@ -1544,7 +1609,7 @@ async function showFloorPlan(result) {
     // Fit to window
     fitPlanToWindow();
     document.getElementById('canvas-placeholder').classList.add('hidden');
-    document.getElementById('sb-hint').textContent = 'Grid placed with a provisional scale  ·  Set Scale to correct it';
+    document.getElementById('sb-hint').textContent = 'Grid placed with a guessed scale  ·  Next: step 2, Set scale';
     redrawAll();
   };
   img.src = result.dataUrl;
@@ -1568,6 +1633,7 @@ async function saveProject() {
     pixelsPerFoot: state.pixelsPerFoot,
     pxPerInch: state.pxPerInch,
     perimeter: state.perimeter,
+    scaleConfirmed: state.scaleConfirmed,
     materials: state.materials,
     scaleLabel: state.scaleLabel,
     gridSizeFt: state.gridSizeFt,
@@ -1602,6 +1668,8 @@ async function openProject() {
   state.pixelsPerFoot = data.pixelsPerFoot || null;
   state.pxPerInch = data.pxPerInch || null;
   state.perimeter = data.perimeter || null;
+  state.scaleConfirmed = data.scaleConfirmed ?? !!data.pixelsPerFoot;
+  state.pendingTool = null;
   state.materials = data.materials || state.materials;
   state.trace = null;
   state.scaleLabel = data.scaleLabel || '';
@@ -1892,6 +1960,8 @@ function finishTrace() {
     w: Math.min(state.planImg.width, Math.max(...xs)) - x,
     h: Math.min(state.planImg.height, Math.max(...ys)) - y,
   };
+  const resume = state.pendingTool;
+  state.pendingTool = null;
   const margin = 1.5 * state.pixelsPerFoot; // the exterior wall's own linework
   let found = 0;
   for (const f of detectWalls(state.planImg, area, state.pixelsPerFoot)) {
@@ -1908,6 +1978,7 @@ function finishTrace() {
   autoGenerate();
   document.getElementById('sb-hint').textContent =
     `${outline.length} exterior walls traced, ${found} interior walls found  ·  Remove any wrong ones with Erase (E)`;
+  if (resume) setActiveTool(resume);
 }
 
 function wireWallsDialog() {
