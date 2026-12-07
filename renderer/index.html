@@ -13,6 +13,11 @@
   <div id="toolbar">
     <span class="tb-title">WiFi <span>HeatMapper</span></span>
     <div class="tb-sep"></div>
+    <div class="mode-toggle" id="mode-toggle">
+      <button class="mode-btn active" data-mode="survey">Survey</button>
+      <button class="mode-btn" data-mode="predictive">Predictive AP</button>
+    </div>
+    <div class="tb-sep"></div>
     <button class="tb-btn" id="btn-load-plan">📂 Load Plan</button>
     <button class="tb-btn" id="btn-set-scale">📏 Set Scale</button>
     <div class="tb-sep"></div>
@@ -43,7 +48,8 @@
         <div class="panel-title">Tools</div>
         <button class="tool-btn active" data-tool="pan">✋ Pan <span class="t-key">V</span></button>
         <button class="tool-btn" data-tool="wall">🧱 Draw Wall <span class="t-key">W</span></button>
-        <button class="tool-btn" data-tool="measure">📶 Enter Reading <span class="t-key">M</span></button>
+        <button class="tool-btn survey-only" data-tool="measure">📶 Enter Reading <span class="t-key">M</span></button>
+        <button class="tool-btn predictive-only" data-tool="placeap" style="display:none">📡 Place AP <span class="t-key">A</span></button>
         <button class="tool-btn" data-tool="erase">🗑 Erase <span class="t-key">E</span></button>
       </div>
 
@@ -125,6 +131,70 @@
 
     <!-- Right Panel -->
     <div id="right-panel">
+
+      <!-- AP Properties Panel (predictive mode) -->
+      <div id="ap-panel" style="display:none">
+        <div style="padding:12px;border-bottom:1px solid var(--border)">
+          <div class="panel-title">Access Points</div>
+          <div id="ap-select-label" class="cell-label">Place APs with the Place AP tool (A)</div>
+          <div id="ap-form" style="display:none">
+            <div class="form-row mt4">
+              <input type="text" class="form-input" id="ap-name" placeholder="AP Name / Model" style="flex:1">
+            </div>
+            <div class="form-row mt4" style="gap:4px">
+              <label class="form-label" style="white-space:nowrap;margin:0">Preset:</label>
+              <select id="ap-preset" class="tb-select" style="flex:1;font-size:11px">
+                <option value="">Custom</option>
+                <option value="cisco_9115">Cisco 9115</option>
+                <option value="cisco_9120">Cisco 9120</option>
+                <option value="ruckus_r550">Ruckus R550</option>
+                <option value="ruckus_r750">Ruckus R750</option>
+                <option value="ubiquiti_u6pro">Ubiquiti U6 Pro</option>
+                <option value="meraki_mr46">Meraki MR46</option>
+                <option value="generic">Generic AP</option>
+              </select>
+            </div>
+            <div class="mt8">
+              <div class="band-header band-24">2.4 GHz</div>
+              <div class="form-row mt4" style="gap:4px">
+                <input type="number" class="form-input" id="ap-tx24" placeholder="Tx dBm" value="20" style="width:60px">
+                <span class="unit">dBm</span>
+                <input type="number" class="form-input" id="ap-gain24" placeholder="Gain" value="3" style="width:50px">
+                <span class="unit">dBi</span>
+              </div>
+            </div>
+            <div class="mt4">
+              <div class="band-header band-5">5 GHz</div>
+              <div class="form-row mt4" style="gap:4px">
+                <input type="number" class="form-input" id="ap-tx5" placeholder="Tx dBm" value="20" style="width:60px">
+                <span class="unit">dBm</span>
+                <input type="number" class="form-input" id="ap-gain5" placeholder="Gain" value="4" style="width:50px">
+                <span class="unit">dBi</span>
+              </div>
+            </div>
+            <div class="mt4">
+              <div class="band-header band-6">6 GHz (Wi-Fi 6E)</div>
+              <div class="form-row mt4" style="gap:4px">
+                <input type="number" class="form-input" id="ap-tx6" placeholder="Tx dBm" value="20" style="width:60px">
+                <span class="unit">dBm</span>
+                <input type="number" class="form-input" id="ap-gain6" placeholder="Gain" value="4" style="width:50px">
+                <span class="unit">dBi</span>
+              </div>
+            </div>
+            <div class="mt8">
+              <button class="btn-primary full" id="btn-save-ap">Save AP</button>
+              <button class="btn-ghost full mt4" id="btn-delete-ap">Delete AP</button>
+            </div>
+          </div>
+        </div>
+        <div style="flex:1;overflow-y:auto">
+          <div class="panel-title" style="padding:10px 12px 6px">Placed APs (<span id="ap-count">0</span>)</div>
+          <div id="ap-list" style="padding:0 10px 10px"></div>
+        </div>
+      </div>
+
+      <!-- Survey Measurement Panel -->
+      <div id="survey-panel">
       <div id="meas-form-wrap">
         <div class="panel-title">Reading Entry</div>
         <div id="cell-label" class="cell-label">Select a grid square with the Enter Reading tool (M)</div>
@@ -186,6 +256,7 @@
         <div class="panel-title" style="padding:10px 12px 6px">All Readings (<span id="meas-count">0</span>)</div>
         <div id="meas-list"></div>
       </div>
+      </div><!-- end survey-panel -->
     </div>
 
   </div>
@@ -234,6 +305,7 @@
       <tr><td>W</td><td>Draw Wall tool</td></tr>
       <tr><td>M</td><td>Enter Reading tool</td></tr>
       <tr><td>E</td><td>Erase tool</td></tr>
+      <tr><td>A</td><td>Place AP tool (predictive mode)</td></tr>
       <tr><td>Ctrl+O</td><td>Load floor plan</td></tr>
       <tr><td>Ctrl+S</td><td>Save project</td></tr>
       <tr><td>F5</td><td>Generate heat map</td></tr>

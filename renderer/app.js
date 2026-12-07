@@ -4,6 +4,17 @@
 // CONSTANTS
 // ═══════════════════════════════════════════════════════════════
 
+// AP model presets: {txPower24, txPower5, txPower6, gain24, gain5, gain6} all in dBm/dBi
+const AP_PRESETS = {
+  cisco_9115:   { name: 'Cisco Catalyst 9115', txPower24: 20, txPower5: 20, txPower6: 0,  gain24: 3, gain5: 4, gain6: 0  },
+  cisco_9120:   { name: 'Cisco Catalyst 9120', txPower24: 20, txPower5: 20, txPower6: 20, gain24: 3, gain5: 5, gain6: 5  },
+  ruckus_r550:  { name: 'Ruckus R550',         txPower24: 23, txPower5: 23, txPower6: 0,  gain24: 3, gain5: 4, gain6: 0  },
+  ruckus_r750:  { name: 'Ruckus R750',         txPower24: 23, txPower5: 23, txPower6: 23, gain24: 4, gain5: 5, gain6: 5  },
+  ubiquiti_u6pro:{ name: 'Ubiquiti U6 Pro',   txPower24: 22, txPower5: 22, txPower6: 22, gain24: 3, gain5: 4, gain6: 4  },
+  meraki_mr46:  { name: 'Meraki MR46',         txPower24: 20, txPower5: 20, txPower6: 0,  gain24: 3, gain5: 5, gain6: 0  },
+  generic:      { name: 'Generic AP',          txPower24: 20, txPower5: 20, txPower6: 20, gain24: 3, gain5: 4, gain6: 4  },
+};
+
 const WALL_TYPES = {
   opening:   { label: 'Opening / Doorway',       attn24:  0, attn5:  0, attn6:  0, color: '#22c55e' },
   drywall:   { label: 'Drywall / Gypsum',        attn24:  3, attn5:  4, attn6:  5, color: '#94a3b8' },
@@ -41,6 +52,13 @@ const state = {
   activeWallType: 'drywall',
   activeBand: '5',
   gridSizeFt: 20,
+
+  // Mode
+  appMode: 'survey',   // 'survey' | 'predictive'
+
+  // AP placements (predictive mode)
+  apPlacements: [],    // {id, wx, wy, name, txPower24, txPower5, txPower6, gain24, gain5, gain6}
+  selectedApId: null,
 
   // Drawing state
   isPanning: false,
@@ -317,12 +335,43 @@ function drawUIOverlay() {
   }
 }
 
+function drawAPs() {
+  // APs are drawn on the points canvas (above walls/grid)
+  if (state.appMode !== 'predictive') return;
+  for (const ap of state.apPlacements) {
+    const sc = worldToScreen(ap.wx, ap.wy);
+    const isSelected = ap.id === state.selectedApId;
+    ctx.points.save();
+    // Outer ring
+    ctx.points.beginPath();
+    ctx.points.arc(sc.x, sc.y, isSelected ? 14 : 11, 0, Math.PI * 2);
+    ctx.points.fillStyle = isSelected ? 'rgba(59,130,246,0.3)' : 'rgba(59,130,246,0.15)';
+    ctx.points.fill();
+    ctx.points.strokeStyle = '#3b82f6';
+    ctx.points.lineWidth = isSelected ? 2 : 1.5;
+    ctx.points.stroke();
+    // Inner dot
+    ctx.points.beginPath();
+    ctx.points.arc(sc.x, sc.y, 5, 0, Math.PI * 2);
+    ctx.points.fillStyle = '#3b82f6';
+    ctx.points.fill();
+    // Label
+    ctx.points.fillStyle = '#fff';
+    ctx.points.font = '10px system-ui';
+    ctx.points.textAlign = 'center';
+    ctx.points.fillText(ap.name || 'AP', sc.x, sc.y + 22);
+    ctx.points.restore();
+  }
+}
+
 function redrawAll() {
   drawFloorPlan();
   drawHeatmapLayer();
   drawWalls();
   drawGrid();
-  drawPoints();
+  clearCanvas('points');
+  if (state.appMode === 'survey') drawPoints();
+  else drawAPs();
   drawUIOverlay();
 }
 
@@ -402,6 +451,8 @@ function rssiToHex(rssi) {
 }
 
 function generateHeatmap() {
+  if (state.appMode === 'predictive') { generatePredictiveHeatmap(); return; }
+
   clearCanvas('heatmap');
   if (!state.pixelsPerFoot || !state.planImg) return;
 
@@ -446,10 +497,87 @@ function generateHeatmap() {
 }
 
 function drawHeatmapLayer() {
-  // Just shows whatever is on the heatmap canvas (generated separately)
   if (!document.getElementById('layer-heatmap').checked) {
     clearCanvas('heatmap');
   }
+}
+
+// ═══════════════════════════════════════════════════════════════
+// PREDICTIVE AP HEAT MAP
+// ═══════════════════════════════════════════════════════════════
+
+// Free Space Path Loss (dB) for distance in meters and frequency in MHz
+function fspl_dB(distMeters, freqMHz) {
+  if (distMeters < 0.3) distMeters = 0.3; // min 1 foot
+  return 20 * Math.log10(distMeters) + 20 * Math.log10(freqMHz) + 32.44;
+}
+
+// Best-AP received signal at world coords (wx,wy) using FSPL + wall losses
+function predictiveRSSI_AP(wx, wy, apList, band) {
+  if (!state.pixelsPerFoot) return null;
+  const freqMHz = band === '2.4' ? 2437 : band === '5' ? 5500 : 6000;
+  let best = null;
+
+  for (const ap of apList) {
+    const txPower = band === '2.4' ? ap.txPower24 : band === '5' ? ap.txPower5 : ap.txPower6;
+    const gain    = band === '2.4' ? ap.gain24    : band === '5' ? ap.gain5    : ap.gain6;
+    if (txPower === 0 && gain === 0) continue; // band not supported by this AP
+
+    const dxW = wx - ap.wx, dyW = wy - ap.wy;
+    const distPx = Math.sqrt(dxW * dxW + dyW * dyW);
+    if (distPx < 0.5) { best = txPower + gain; continue; } // right on the AP
+
+    const distFt = distPx / state.pixelsPerFoot;
+    const distM  = distFt * 0.3048;
+
+    // Wall losses along the ray from AP to this point
+    let wallAttn = 0;
+    for (const w of state.walls) {
+      if (segmentsIntersect({ x: wx, y: wy }, { x: ap.wx, y: ap.wy }, w.p1, w.p2)) {
+        wallAttn += getWallAttn(w, band);
+      }
+    }
+
+    const rssi = txPower + gain - fspl_dB(distM, freqMHz) - wallAttn;
+    if (best === null || rssi > best) best = rssi;
+  }
+  return best;
+}
+
+function generatePredictiveHeatmap() {
+  clearCanvas('heatmap');
+  if (!state.pixelsPerFoot || !state.planImg) return;
+  if (!state.apPlacements.length) {
+    alert('Place at least one AP first (Place AP tool, key A).');
+    return;
+  }
+
+  const band    = state.activeBand;
+  const W       = cv.heatmap.width, H = cv.heatmap.height;
+  const opacity = document.getElementById('layer-heatmap-opacity').value / 100;
+  const step    = Math.max(3, Math.round(state.zoom * 4));
+
+  const imgData = ctx.heatmap.createImageData(W, H);
+  const data    = imgData.data;
+
+  for (let sy = 0; sy < H; sy += step) {
+    for (let sx = 0; sx < W; sx += step) {
+      const world = screenToWorld(sx, sy);
+      const rssi  = predictiveRSSI_AP(world.x, world.y, state.apPlacements, band);
+      if (rssi === null) continue;
+      const rgb   = rssiToRGB(rssi);
+      if (!rgb) continue;
+      const alpha = Math.round(opacity * 210);
+      for (let dy = 0; dy < step && sy + dy < H; dy++) {
+        for (let dx = 0; dx < step && sx + dx < W; dx++) {
+          const i = ((sy + dy) * W + (sx + dx)) * 4;
+          data[i] = rgb[0]; data[i+1] = rgb[1]; data[i+2] = rgb[2]; data[i+3] = alpha;
+        }
+      }
+    }
+  }
+
+  ctx.heatmap.putImageData(imgData, 0, 0);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -515,6 +643,34 @@ function handleMouseDown(e) {
     eraseAt(world.x, world.y);
     return;
   }
+
+  if (state.activeTool === 'placeap' && state.planImg) {
+    if (!state.pixelsPerFoot) { alert('Set the scale first (Toolbar → Set Scale).'); return; }
+    const world = screenToWorld(sx, sy);
+    // Check if clicking near an existing AP (select it)
+    for (const ap of state.apPlacements) {
+      const dxA = sx - worldToScreen(ap.wx, ap.wy).x;
+      const dyA = sy - worldToScreen(ap.wx, ap.wy).y;
+      if (Math.sqrt(dxA*dxA + dyA*dyA) < 16) {
+        selectAP(ap.id);
+        return;
+      }
+    }
+    // Otherwise place a new AP
+    const newAp = {
+      id: Date.now() + Math.random(),
+      wx: world.x, wy: world.y,
+      name: 'AP-' + (state.apPlacements.length + 1),
+      txPower24: 20, txPower5: 20, txPower6: 20,
+      gain24: 3, gain5: 4, gain6: 4,
+    };
+    state.apPlacements.push(newAp);
+    selectAP(newAp.id);
+    updateAPStats();
+    updateAPList();
+    redrawAll();
+    return;
+  }
 }
 
 function handleMouseMove(e) {
@@ -566,8 +722,9 @@ function handleWheel(e) {
 }
 
 function getCursor() {
-  if (state.activeTool === 'pan') return 'grab';
-  if (state.activeTool === 'erase') return 'cell';
+  if (state.activeTool === 'pan')     return 'grab';
+  if (state.activeTool === 'erase')   return 'cell';
+  if (state.activeTool === 'placeap') return 'copy';
   return 'crosshair';
 }
 
@@ -597,7 +754,7 @@ function eraseAt(wx, wy) {
     }
   }
 
-  // Check measurements
+  // Check measurements (survey mode)
   for (let i = state.measurements.length - 1; i >= 0; i--) {
     const m = state.measurements[i];
     const d = Math.sqrt((wx - m.cx) ** 2 + (wy - m.cy) ** 2);
@@ -606,8 +763,21 @@ function eraseAt(wx, wy) {
       state.measurements.splice(i, 1);
       updateStats();
       updateMeasList();
-      drawPoints();
-      drawGrid();
+      redrawAll();
+      return;
+    }
+  }
+
+  // Check APs (predictive mode)
+  for (let i = state.apPlacements.length - 1; i >= 0; i--) {
+    const ap = state.apPlacements[i];
+    const d = Math.sqrt((wx - ap.wx) ** 2 + (wy - ap.wy) ** 2);
+    if (d < hitRadius * 4) {
+      if (state.selectedApId === ap.id) { state.selectedApId = null; hideAPForm(); }
+      state.apPlacements.splice(i, 1);
+      updateAPStats();
+      updateAPList();
+      redrawAll();
       return;
     }
   }
@@ -766,13 +936,14 @@ function setActiveTool(tool) {
   state.wallDrawStart = null;
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
   cv.ui.style.cursor = getCursor();
-  document.getElementById('sb-tool').textContent = 'Tool: ' + { pan: 'Pan', wall: 'Draw Wall', measure: 'Enter Reading', erase: 'Erase' }[tool];
+  document.getElementById('sb-tool').textContent = 'Tool: ' + { pan: 'Pan', wall: 'Draw Wall', measure: 'Enter Reading', erase: 'Erase', placeap: 'Place AP' }[tool];
 
   const hints = {
     pan:     'Click+drag to pan  ·  Scroll to zoom',
     wall:    'Click to start wall segment  ·  Click to end  ·  Right-click to cancel',
     measure: 'Click a grid square to enter RSSI readings  ·  Enter saves and advances',
     erase:   'Click a wall segment or measurement dot to delete it',
+    placeap: 'Click to place an AP  ·  Click an existing AP to select it  ·  Set Tx power & gain in right panel',
   };
   document.getElementById('sb-hint').textContent = hints[tool] || '';
 }
@@ -826,6 +997,119 @@ function updateMeasList() {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// AP MANAGEMENT (predictive mode)
+// ═══════════════════════════════════════════════════════════════
+
+function selectAP(id) {
+  state.selectedApId = id;
+  const ap = state.apPlacements.find(a => a.id === id);
+  if (!ap) return;
+  document.getElementById('ap-select-label').style.display = 'none';
+  document.getElementById('ap-form').style.display = '';
+  document.getElementById('ap-name').value    = ap.name;
+  document.getElementById('ap-tx24').value    = ap.txPower24;
+  document.getElementById('ap-gain24').value  = ap.gain24;
+  document.getElementById('ap-tx5').value     = ap.txPower5;
+  document.getElementById('ap-gain5').value   = ap.gain5;
+  document.getElementById('ap-tx6').value     = ap.txPower6;
+  document.getElementById('ap-gain6').value   = ap.gain6;
+  document.getElementById('ap-preset').value  = '';
+  updateAPList();
+  redrawAll();
+}
+
+function hideAPForm() {
+  document.getElementById('ap-select-label').style.display = '';
+  document.getElementById('ap-form').style.display = 'none';
+}
+
+function saveAP() {
+  if (!state.selectedApId) return;
+  const ap = state.apPlacements.find(a => a.id === state.selectedApId);
+  if (!ap) return;
+  ap.name       = document.getElementById('ap-name').value || ('AP-' + state.apPlacements.indexOf(ap));
+  ap.txPower24  = parseFloat(document.getElementById('ap-tx24').value)   || 20;
+  ap.gain24     = parseFloat(document.getElementById('ap-gain24').value) || 3;
+  ap.txPower5   = parseFloat(document.getElementById('ap-tx5').value)    || 20;
+  ap.gain5      = parseFloat(document.getElementById('ap-gain5').value)  || 4;
+  ap.txPower6   = parseFloat(document.getElementById('ap-tx6').value)    || 20;
+  ap.gain6      = parseFloat(document.getElementById('ap-gain6').value)  || 4;
+  updateAPStats();
+  updateAPList();
+  redrawAll();
+}
+
+function deleteSelectedAP() {
+  if (!state.selectedApId) return;
+  state.apPlacements = state.apPlacements.filter(a => a.id !== state.selectedApId);
+  state.selectedApId = null;
+  hideAPForm();
+  updateAPStats();
+  updateAPList();
+  redrawAll();
+}
+
+function updateAPStats() {
+  document.getElementById('ap-count').textContent = state.apPlacements.length;
+}
+
+function updateAPList() {
+  const list = document.getElementById('ap-list');
+  list.innerHTML = '';
+  state.apPlacements.forEach((ap, idx) => {
+    const bands = [ap.txPower24 ? '2.4G' : '', ap.txPower5 ? '5G' : '', ap.txPower6 ? '6G' : ''].filter(Boolean).join(' · ');
+    const div = document.createElement('div');
+    div.className = 'ap-entry' + (ap.id === state.selectedApId ? ' selected' : '');
+    div.innerHTML = `
+      <div class="ap-icon">📡</div>
+      <div class="ap-info">
+        <div class="ap-name">${ap.name || 'AP-' + (idx+1)}</div>
+        <div class="ap-bands">${bands} · ${ap.txPower5}/${ap.gain5} dBm/dBi</div>
+      </div>`;
+    div.addEventListener('click', () => {
+      selectAP(ap.id);
+      // Pan to AP
+      const sc = worldToScreen(ap.wx, ap.wy);
+      state.offsetX += cv.ui.width/2 - sc.x;
+      state.offsetY += cv.ui.height/2 - sc.y;
+      redrawAll();
+    });
+    list.appendChild(div);
+  });
+}
+
+function applyPreset(presetKey) {
+  const preset = AP_PRESETS[presetKey];
+  if (!preset) return;
+  document.getElementById('ap-name').value   = preset.name;
+  document.getElementById('ap-tx24').value   = preset.txPower24;
+  document.getElementById('ap-gain24').value = preset.gain24;
+  document.getElementById('ap-tx5').value    = preset.txPower5;
+  document.getElementById('ap-gain5').value  = preset.gain5;
+  document.getElementById('ap-tx6').value    = preset.txPower6;
+  document.getElementById('ap-gain6').value  = preset.gain6;
+}
+
+function setMode(mode) {
+  state.appMode = mode;
+  document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+
+  const isSurvey = mode === 'survey';
+  document.getElementById('survey-panel').style.display = isSurvey ? '' : 'none';
+  document.getElementById('ap-panel').style.display     = isSurvey ? 'none' : '';
+
+  document.querySelectorAll('.survey-only').forEach(el => el.style.display = isSurvey ? '' : 'none');
+  document.querySelectorAll('.predictive-only').forEach(el => el.style.display = isSurvey ? 'none' : '');
+
+  // Switch to sensible default tool
+  if (mode === 'predictive' && state.activeTool === 'measure') setActiveTool('placeap');
+  if (mode === 'survey'     && state.activeTool === 'placeap') setActiveTool('pan');
+
+  clearCanvas('heatmap');
+  redrawAll();
+}
+
+// ═══════════════════════════════════════════════════════════════
 // FILE OPERATIONS (via Electron API)
 // ═══════════════════════════════════════════════════════════════
 
@@ -858,12 +1142,13 @@ function fitPlanToWindow() {
 
 async function saveProject() {
   const data = {
-    version: 1,
+    version: 2,
     planDataUrl: state.planDataUrl,
     pixelsPerFoot: state.pixelsPerFoot,
     gridSizeFt: state.gridSizeFt,
     walls: state.walls,
     measurements: state.measurements,
+    apPlacements: state.apPlacements,
     viewport: { offsetX: state.offsetX, offsetY: state.offsetY, zoom: state.zoom },
   };
   const ok = await window.electronAPI.saveProject(data);
@@ -876,6 +1161,7 @@ async function openProject() {
 
   state.walls        = data.walls || [];
   state.measurements = data.measurements || [];
+  state.apPlacements = data.apPlacements || [];
   state.pixelsPerFoot = data.pixelsPerFoot || null;
   state.gridSizeFt   = data.gridSizeFt || 20;
   document.getElementById('grid-size-input').value = state.gridSizeFt;
@@ -894,12 +1180,16 @@ async function openProject() {
       document.getElementById('canvas-placeholder').classList.add('hidden');
       updateStats();
       updateMeasList();
+      updateAPStats();
+      updateAPList();
       redrawAll();
     };
     img.src = data.planDataUrl;
   } else {
     updateStats();
     updateMeasList();
+    updateAPStats();
+    updateAPList();
     redrawAll();
   }
 
@@ -979,7 +1269,8 @@ function handleKeyDown(e) {
   }
   if (e.key === 'v' || e.key === 'V') setActiveTool('pan');
   if (e.key === 'w' || e.key === 'W') setActiveTool('wall');
-  if (e.key === 'm' || e.key === 'M') setActiveTool('measure');
+  if (e.key === 'm' || e.key === 'M') { if (state.appMode === 'survey') setActiveTool('measure'); }
+  if (e.key === 'a' || e.key === 'A') { if (state.appMode === 'predictive') setActiveTool('placeap'); }
   if (e.key === 'e' || e.key === 'E') setActiveTool('erase');
 
   if (e.ctrlKey) {
@@ -1000,7 +1291,8 @@ function handleKeyDown(e) {
 
   if (e.key === 'F5') { e.preventDefault(); generateHeatmap(); }
   if (e.key === 'Delete' || e.key === 'Backspace') {
-    if (state.selectedCell) deleteSelectedMeasurement();
+    if (state.appMode === 'predictive' && state.selectedApId) deleteSelectedAP();
+    else if (state.selectedCell) deleteSelectedMeasurement();
   }
 }
 
@@ -1064,11 +1356,24 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-save-project').addEventListener('click', saveProject);
   document.getElementById('btn-open-project').addEventListener('click', openProject);
 
+  // Mode toggle
+  document.querySelectorAll('.mode-btn').forEach(btn => {
+    btn.addEventListener('click', () => setMode(btn.dataset.mode));
+  });
+
+  // AP panel buttons
+  document.getElementById('btn-save-ap').addEventListener('click', saveAP);
+  document.getElementById('btn-delete-ap').addEventListener('click', deleteSelectedAP);
+  document.getElementById('ap-preset').addEventListener('change', e => {
+    if (e.target.value) applyPreset(e.target.value);
+  });
+
   // Band selector
   document.getElementById('band-select').addEventListener('change', e => {
     state.activeBand = e.target.value;
     updateStats();
-    drawPoints();
+    if (state.appMode === 'survey') drawPoints();
+    else redrawAll();
   });
 
   // Grid size
@@ -1114,4 +1419,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Initial stats
   updateStats();
+  updateAPStats();
+  updateAPList();
 });
