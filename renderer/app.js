@@ -54,6 +54,8 @@ const state = {
   pxPerInch: null,       // plan pixels per paper inch (PDF plans only)
   scaleLabel: '',
   ruler: null,           // {p1, p2} for the Measure tool
+  areaPick: null,        // {p1} while the user boxes the building
+  materials: { interior: 'drywall', exterior: 'brick' },
 
   // Data
   walls: [],          // {id, p1:{x,y}, p2:{x,y}, typeKey}
@@ -262,7 +264,7 @@ function drawPoints() {
     ctx.points.stroke();
 
     if (rssi !== null) {
-      ctx.points.fillStyle = '#fff';
+      ctx.points.fillStyle = rssi >= -80 && rssi < -55 ? '#000' : '#fff';
       ctx.points.font = `bold ${isSelected ? 11 : 10}px 'Courier New'`;
       ctx.points.textAlign = 'center';
       ctx.points.textBaseline = 'middle';
@@ -270,6 +272,7 @@ function drawPoints() {
     }
     ctx.points.restore();
   }
+  drawAPs();
 }
 
 function drawUIOverlay() {
@@ -317,6 +320,16 @@ function drawUIOverlay() {
     ctx.ui.fillStyle = '#fff';
     ctx.ui.textAlign = 'center';
     ctx.ui.fillText(label, mx, my - 9);
+    ctx.ui.restore();
+  }
+
+  // Boxing the building
+  if (state.areaPick && state.areaPick.p1) {
+    const a = worldToScreen(state.areaPick.p1.x, state.areaPick.p1.y);
+    ctx.ui.save();
+    ctx.ui.strokeStyle = '#e11d48';
+    ctx.ui.lineWidth = 2;
+    ctx.ui.strokeRect(a.x, a.y, state.mouseX - a.x, state.mouseY - a.y);
     ctx.ui.restore();
   }
 
@@ -373,7 +386,6 @@ function drawUIOverlay() {
 
 function drawAPs() {
   // APs are drawn on the points canvas (above walls/grid)
-  if (state.appMode !== 'predictive') return;
   for (const ap of state.apPlacements) {
     const sc = worldToScreen(ap.wx, ap.wy);
     const isSelected = ap.id === state.selectedApId;
@@ -436,48 +448,78 @@ function segmentsIntersect(p1, p2, p3, p4) {
   return t > 0.01 && t < 0.99 && u > 0.01 && u < 0.99;
 }
 
-function predictRSSI(wx, wy, activeMeas, band) {
-  if (!activeMeas.length) return null;
+const COVER_FT = 40; // colour nothing farther than this from a reading or AP
 
-  let weightedSum = 0, totalWeight = 0;
+function isCovered(wx, wy, points) {
+  const reach = COVER_FT * state.pixelsPerFoot;
+  return points.some(p => Math.hypot(wx - p.x, wy - p.y) <= reach);
+}
 
-  for (const m of activeMeas) {
-    const rssi = getBandRSSI(m, band);
-    if (rssi === null) continue;
-
-    const dx = wx - m.cx, dy = wy - m.cy;
-    const dist = Math.sqrt(dx * dx + dy * dy);
-    if (dist < 0.5) return rssi;
-
-    // Wall attenuation along the ray
-    let wallAttn = 0;
-    for (const w of state.walls) {
-      if (segmentsIntersect({ x: wx, y: wy }, { x: m.cx, y: m.cy }, w.p1, w.p2)) {
-        wallAttn += getWallAttn(w, band);
-      }
-    }
-
-    // Convert attenuation to effective distance multiplier
-    // Every 6 dB of wall loss roughly doubles the perceived distance
-    const wallMult = Math.pow(10, wallAttn / 20);
-    const effDist = dist * wallMult;
-
-    const weight = 1 / (effDist * effDist);
-    weightedSum += weight * rssi;
-    totalWeight += weight;
+// Walls between two points: how many, and their total loss
+function wallsBetween(a, b, band) {
+  let count = 0, loss = 0;
+  for (const w of state.walls) {
+    if (!segmentsIntersect(a, b, w.p1, w.p2)) continue;
+    const attn = getWallAttn(w, band);
+    if (attn > 0) { count++; loss += attn; }
   }
+  return { count, loss };
+}
 
-  return totalWeight > 0 ? weightedSum / totalWeight : null;
+// Estimates signal where no reading was taken.
+// With the AP marked: start from the physics model and correct it by how far off
+// the model was at readings behind the same number of walls.
+// Without it: carry nearby readings across, taking off the walls in between.
+function surveyEstimator(meas, band) {
+  const oneFoot = state.pixelsPerFoot;
+  const aps = state.apPlacements.filter(ap => predictiveRSSI_AP(ap.wx, ap.wy, [ap], band) !== null);
+
+  const wallsToSource = p => {
+    let best = null, count = 0;
+    for (const ap of aps) {
+      const v = predictiveRSSI_AP(p.x, p.y, [ap], band);
+      if (best === null || v > best) { best = v; count = wallsBetween(p, { x: ap.wx, y: ap.wy }, band).count; }
+    }
+    return { model: best, count };
+  };
+
+  const readings = meas.map(m => {
+    const p = { x: m.cx, y: m.cy }, rssi = getBandRSSI(m, band);
+    const source = aps.length ? wallsToSource(p) : null;
+    return { p, rssi, count: source?.count, error: source ? rssi - source.model : 0 };
+  });
+
+  return (wx, wy) => {
+    const p = { x: wx, y: wy };
+    if (!isCovered(wx, wy, readings.map(r => r.p))) return null;
+    const here = aps.length ? wallsToSource(p) : null;
+    let sum = 0, total = 0;
+    for (const r of readings) {
+      const dist = Math.hypot(wx - r.p.x, wy - r.p.y);
+      if (dist < oneFoot) return r.rssi;
+      let value, weight = (oneFoot / dist) ** 2;
+      if (here) {
+        value = r.error;
+        weight *= 0.05 ** Math.abs(here.count - r.count); // same wall count dominates
+      } else {
+        const between = wallsBetween(p, r.p, band);
+        value = r.rssi - between.loss;
+        weight *= 0.1 ** between.count;                   // same room dominates
+      }
+      sum += weight * value;
+      total += weight;
+    }
+    return here ? here.model + sum / total : sum / total;
+  };
 }
 
 function rssiToRGB(rssi) {
   if (rssi === null) return null;
-  if (rssi > -55)  return [0,   230, 118]; // excellent - bright green
-  if (rssi > -65)  return [118, 255,   3]; // good - yellow-green
-  if (rssi > -72)  return [255, 234,   0]; // fair - yellow
-  if (rssi > -80)  return [255, 145,   0]; // poor - orange
-  if (rssi > -90)  return [255,  23,  68]; // very poor - red
-  return               [74,    0,   0]; // no signal - dark red
+  if (rssi >= -55) return [0,   160,  70]; // excellent - dark green
+  if (rssi >= -67) return [76,  217,  50]; // good - green (voice and video)
+  if (rssi >= -80) return [255, 230,   0]; // weak - yellow (basic use)
+  if (rssi >= -90) return [255,  23,  68]; // unreliable - red
+  return                  [110,   0,   0]; // no usable signal - dark red
 }
 
 function rssiToHex(rssi) {
@@ -490,6 +532,41 @@ function rssiToHex(rssi) {
 // current pan/zoom so it stays aligned with the plan.
 let heatmapImage = null;
 
+// Three box blurs in a row, close to a Gaussian
+function blur(src, w, h, r) {
+  let a = Float32Array.from(src), b = new Float32Array(src.length);
+  const pass = (lines, len, step, lineStep) => {
+    for (let line = 0; line < lines; line++) {
+      const base = line * lineStep;
+      let total = 0;
+      for (let i = 0; i < Math.min(r, len); i++) total += a[base + i * step];
+      for (let i = 0; i < len; i++) {
+        if (i + r < len) total += a[base + (i + r) * step];
+        if (i - r - 1 >= 0) total -= a[base + (i - r - 1) * step];
+        b[base + i * step] = total / (2 * r + 1);
+      }
+    }
+    [a, b] = [b, a];
+  };
+  for (let n = 0; n < 3; n++) { pass(h, w, 1, w); pass(w, h, w, 1); }
+  return a;
+}
+
+// Colours blend into each other; the stops sit inside the legend's bands
+const COLOR_STOPS = [
+  [-95, [110, 0, 0]], [-86, [255, 23, 68]], [-80, [255, 190, 0]], [-74, [255, 230, 0]],
+  [-65, [76, 217, 50]], [-50, [0, 160, 70]],
+];
+
+function signalColor(rssi) {
+  let i = COLOR_STOPS.findIndex(([v]) => v >= rssi);
+  if (i === 0) return COLOR_STOPS[0][1];
+  if (i < 0) return COLOR_STOPS[COLOR_STOPS.length - 1][1];
+  const [v0, c0] = COLOR_STOPS[i - 1], [v1, c1] = COLOR_STOPS[i];
+  const t = (rssi - v0) / (v1 - v0);
+  return c0.map((c, j) => Math.round(c + (c1[j] - c) * t));
+}
+
 function renderHeatmap(sample) {
   const W = state.planImg.width, H = state.planImg.height;
   const k = Math.min(1, 400 / Math.max(W, H)); // heat map pixels per plan pixel
@@ -497,16 +574,31 @@ function renderHeatmap(sample) {
   off.width = Math.max(1, Math.round(W * k));
   off.height = Math.max(1, Math.round(H * k));
   const octx = off.getContext('2d');
-  const imgData = octx.createImageData(off.width, off.height);
-  const data = imgData.data;
-
+  const n = off.width * off.height;
+  const value = new Float32Array(n), covered = new Float32Array(n);
   for (let y = 0; y < off.height; y++) {
     for (let x = 0; x < off.width; x++) {
-      const rgb = rssiToRGB(sample((x + 0.5) * W / off.width, (y + 0.5) * H / off.height));
-      if (!rgb) continue;
-      const i = (y * off.width + x) * 4;
-      data[i] = rgb[0]; data[i + 1] = rgb[1]; data[i + 2] = rgb[2]; data[i + 3] = 210;
+      const v = sample((x + 0.5) * W / off.width, (y + 0.5) * H / off.height);
+      if (v === null) continue;
+      const i = y * off.width + x;
+      value[i] = v;
+      covered[i] = 1;
     }
+  }
+
+  // Radio signal does not stop on a hard line: soften wall shadows and the
+  // coverage edge over a few feet
+  const radius = Math.max(1, Math.round(3 * state.pixelsPerFoot * k));
+  const sum = blur(value, off.width, off.height, radius);
+  const share = blur(covered, off.width, off.height, radius);
+
+  const imgData = octx.createImageData(off.width, off.height);
+  const data = imgData.data;
+  for (let i = 0; i < n; i++) {
+    if (share[i] < 0.02) continue;
+    const rgb = signalColor(sum[i] / share[i]);
+    data[i * 4] = rgb[0]; data[i * 4 + 1] = rgb[1]; data[i * 4 + 2] = rgb[2];
+    data[i * 4 + 3] = Math.round(210 * Math.min(1, share[i] * 1.4));
   }
   octx.putImageData(imgData, 0, 0);
   heatmapImage = off;
@@ -529,7 +621,10 @@ function generateHeatmap() {
   const band = state.activeBand;
   const activeMeas = state.measurements.filter(m => getBandRSSI(m, band) !== null);
   if (!activeMeas.length) { alert(`No ${band} GHz readings entered yet.`); return; }
-  renderHeatmap((wx, wy) => predictRSSI(wx, wy, activeMeas, band));
+  renderHeatmap(surveyEstimator(activeMeas, band));
+  if (!state.walls.length) {
+    document.getElementById('sb-hint').textContent = 'No walls yet: use Find Walls on Plan so skipped squares account for them';
+  }
 }
 
 // Redraw an existing survey map after its readings or walls change
@@ -537,7 +632,7 @@ function refreshHeatmap() {
   if (!heatmapImage || state.appMode !== 'survey') return;
   const band = state.activeBand;
   const meas = state.measurements.filter(m => getBandRSSI(m, band) !== null);
-  if (meas.length) renderHeatmap((wx, wy) => predictRSSI(wx, wy, meas, band));
+  if (meas.length) renderHeatmap(surveyEstimator(meas, band));
   else clearHeatmap();
 }
 
@@ -598,8 +693,10 @@ function generatePredictiveHeatmap() {
     alert('Place at least one AP first (Place AP tool, key A).');
     return;
   }
+  if (!state.walls.length) { openWallsDialog(); return; }
   const band = state.activeBand;
-  renderHeatmap((wx, wy) => predictiveRSSI_AP(wx, wy, state.apPlacements, band));
+  const points = state.apPlacements.map(ap => ({ x: ap.wx, y: ap.wy }));
+  renderHeatmap((wx, wy) => isCovered(wx, wy, points) ? predictiveRSSI_AP(wx, wy, state.apPlacements, band) : null);
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -619,6 +716,8 @@ function handleMouseDown(e) {
     drawUIOverlay();
     return;
   }
+
+  if (state.areaPick && e.button === 0) { pickAreaClick(screenToWorld(sx, sy)); return; }
 
   if (e.button === 1 || (state.activeTool === 'pan' && !state.scalePending)) {
     state.isPanning = true;
@@ -1189,6 +1288,7 @@ function setMode(mode) {
 
   clearHeatmap();
   redrawAll();
+  if (!isSurvey && state.planImg && !state.walls.length) openWallsDialog();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1267,6 +1367,8 @@ async function showFloorPlan(result) {
     state.planDataUrl = result.dataUrl;
     clearHeatmap();
     // Provisional scale so the grid shows at once
+    state.walls = state.walls.filter(w => !w.auto);
+    state.areaPick = null;
     state.pxPerInch = result.pxPerInch || null;
     state.ruler = null;
     if (state.pxPerInch) setScale(state.pxPerInch / DEFAULT_SCALE_FT_PER_IN, '1/8" = 1\' (check this)');
@@ -1438,6 +1540,7 @@ function handleKeyDown(e) {
   if (e.key === 'Escape') {
     state.wallDrawStart = null;
     state.scalePending = false;
+    state.areaPick = null;
     state.selectedCell = null;
     state.selectedMeasId = null;
     hideMeasForm();
@@ -1448,7 +1551,7 @@ function handleKeyDown(e) {
   if (e.key === 'v' || e.key === 'V') setActiveTool('pan');
   if (e.key === 'w' || e.key === 'W') setActiveTool('wall');
   if (e.key === 'm' || e.key === 'M') { if (state.appMode === 'survey') setActiveTool('measure'); }
-  if (e.key === 'a' || e.key === 'A') { if (state.appMode === 'predictive') setActiveTool('placeap'); }
+  if (e.key === 'a' || e.key === 'A') { setActiveTool('placeap'); }
   if (e.key === 'e' || e.key === 'E') setActiveTool('erase');
   if (e.key === 'd' || e.key === 'D') setActiveTool('ruler');
 
@@ -1493,6 +1596,76 @@ function regridMeasurements() {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// AUTOMATIC WALLS
+// ═══════════════════════════════════════════════════════════════
+
+function openWallsDialog() {
+  if (!state.planImg || !state.pixelsPerFoot) { alert('Load a floor plan first.'); return; }
+  document.getElementById('walls-scale').textContent = state.scaleLabel || 'set';
+  document.getElementById('walls-interior').value = state.materials.interior;
+  document.getElementById('walls-exterior').value = state.materials.exterior;
+  document.getElementById('modal-walls').style.display = 'flex';
+}
+
+function closeWallsDialog() {
+  state.materials.interior = document.getElementById('walls-interior').value;
+  state.materials.exterior = document.getElementById('walls-exterior').value;
+  document.getElementById('modal-walls').style.display = 'none';
+}
+
+function runWallDetection(area) {
+  const found = detectWalls(state.planImg, area, state.pixelsPerFoot);
+  if (!found.length) { alert('No walls found there. Check the scale, or draw the walls by hand.'); return; }
+  state.walls = state.walls.filter(w => !w.auto); // keep hand-drawn walls
+  for (const f of found) {
+    state.walls.push({
+      id: Date.now() + Math.random(), p1: f.p1, p2: f.p2, auto: true,
+      typeKey: f.exterior ? state.materials.exterior : state.materials.interior,
+    });
+  }
+  state.undoStack = [];
+  clearHeatmap();
+  updateStats();
+  redrawAll();
+  const outside = found.filter(f => f.exterior).length;
+  document.getElementById('sb-hint').textContent =
+    `Found ${found.length} walls (${outside} exterior)  ·  Check them: Erase (E) or Draw Wall (W) to correct`;
+}
+
+function pickAreaClick(world) {
+  if (!state.areaPick.p1) { state.areaPick.p1 = world; return; }
+  const a = state.areaPick.p1;
+  state.areaPick = null;
+  const x = Math.max(0, Math.min(a.x, world.x)), y = Math.max(0, Math.min(a.y, world.y));
+  const w = Math.min(state.planImg.width, Math.max(a.x, world.x)) - x;
+  const h = Math.min(state.planImg.height, Math.max(a.y, world.y)) - y;
+  drawUIOverlay();
+  if (w > 10 && h > 10) runWallDetection({ x, y, w, h });
+}
+
+function wireWallsDialog() {
+  for (const id of ['walls-interior', 'walls-exterior']) {
+    const select = document.getElementById(id);
+    for (const [key, wt] of Object.entries(WALL_TYPES)) {
+      if (key !== 'opening') select.add(new Option(`${wt.label} (${wt.attn5} dB at 5 GHz)`, key));
+    }
+  }
+  document.getElementById('btn-detect-walls').addEventListener('click', openWallsDialog);
+  document.getElementById('walls-cancel').addEventListener('click', closeWallsDialog);
+  document.getElementById('walls-all').addEventListener('click', () => {
+    closeWallsDialog();
+    runWallDetection({ x: 0, y: 0, w: state.planImg.width, h: state.planImg.height });
+  });
+  document.getElementById('walls-box').addEventListener('click', () => {
+    closeWallsDialog();
+    setActiveTool('pan');
+    state.areaPick = { p1: null };
+    cv.ui.style.cursor = 'crosshair';
+    document.getElementById('sb-hint').textContent = 'Click one corner of the building, then the opposite corner';
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════
 // MENU EVENT WIRING
 // ═══════════════════════════════════════════════════════════════
 
@@ -1521,6 +1694,7 @@ function wireMenuEvents() {
 document.addEventListener('DOMContentLoaded', () => {
   initCanvases();
   buildWallTypeList();
+  wireWallsDialog();
   wireMenuEvents();
 
   // Canvas events

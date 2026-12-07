@@ -49,13 +49,14 @@
         <button class="tool-btn active" data-tool="pan">✋ Pan <span class="t-key">V</span></button>
         <button class="tool-btn" data-tool="wall">🧱 Draw Wall <span class="t-key">W</span></button>
         <button class="tool-btn survey-only" data-tool="measure">📶 Enter Reading <span class="t-key">M</span></button>
-        <button class="tool-btn predictive-only" data-tool="placeap" style="display:none">📡 Place AP <span class="t-key">A</span></button>
+        <button class="tool-btn" data-tool="placeap">📡 Place AP <span class="t-key">A</span></button>
         <button class="tool-btn" data-tool="ruler">📐 Measure <span class="t-key">D</span></button>
         <button class="tool-btn" data-tool="erase">🗑 Erase <span class="t-key">E</span></button>
       </div>
 
       <div class="panel-section">
         <div class="panel-title">Wall Type</div>
+        <button class="btn-primary full" id="btn-detect-walls" style="margin-bottom:8px">🔍 Find Walls on Plan</button>
         <div id="wall-type-list"></div>
       </div>
 
@@ -95,12 +96,11 @@
 
       <div class="panel-section">
         <div class="panel-title">Signal Legend</div>
-        <div class="hm-tier"><div class="hm-swatch" style="background:#00e676"></div><span>Excellent</span><span class="hm-dbm">&gt; −55</span></div>
-        <div class="hm-tier"><div class="hm-swatch" style="background:#76ff03"></div><span>Good</span><span class="hm-dbm">−55 to −65</span></div>
-        <div class="hm-tier"><div class="hm-swatch" style="background:#ffea00"></div><span>Fair</span><span class="hm-dbm">−65 to −72</span></div>
-        <div class="hm-tier"><div class="hm-swatch" style="background:#ff9100"></div><span>Poor</span><span class="hm-dbm">−72 to −80</span></div>
-        <div class="hm-tier"><div class="hm-swatch" style="background:#ff1744"></div><span>Very Poor</span><span class="hm-dbm">−80 to −90</span></div>
-        <div class="hm-tier"><div class="hm-swatch" style="background:#4a0000"></div><span>No Signal</span><span class="hm-dbm">&lt; −90</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#00a046"></div><span>Excellent</span><span class="hm-dbm">−55 or better</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#4cd932"></div><span>Good</span><span class="hm-dbm">−56 to −67</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#ffe600"></div><span>Weak</span><span class="hm-dbm">−68 to −80</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#ff1744"></div><span>Unreliable</span><span class="hm-dbm">−81 to −90</span></div>
+        <div class="hm-tier"><div class="hm-swatch" style="background:#6e0000"></div><span>No Signal</span><span class="hm-dbm">below −90</span></div>
       </div>
 
       <div class="panel-section">
@@ -301,6 +301,27 @@
   </div>
 </div>
 
+<!-- Wall Materials Modal -->
+<div class="modal-backdrop" id="modal-walls" style="display:none">
+  <div class="modal">
+    <h2>What are the walls made of?</h2>
+    <p class="modal-body">The app will find the walls on the plan. Set the scale first: <strong id="walls-scale"></strong></p>
+    <div class="form-row mt8" style="align-items:center;gap:8px">
+      <label class="form-label" style="width:100px">Interior walls:</label>
+      <select id="walls-interior" class="tb-select" style="flex:1"></select>
+    </div>
+    <div class="form-row mt8" style="align-items:center;gap:8px">
+      <label class="form-label" style="width:100px">Exterior walls:</label>
+      <select id="walls-exterior" class="tb-select" style="flex:1"></select>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="walls-cancel">Cancel</button>
+      <button class="btn-ghost" id="walls-all">Search Whole Sheet</button>
+      <button class="btn-primary" id="walls-box">Box the Building</button>
+    </div>
+  </div>
+</div>
+
 <!-- Message Modal -->
 <div class="modal-backdrop" id="modal-msg" style="display:none;z-index:2000">
   <div class="modal">
@@ -335,7 +356,7 @@
       <tr><td>M</td><td>Enter Reading tool</td></tr>
       <tr><td>E</td><td>Erase tool</td></tr>
       <tr><td>D</td><td>Measure distance</td></tr>
-      <tr><td>A</td><td>Place AP tool (predictive mode)</td></tr>
+      <tr><td>A</td><td>Place AP tool</td></tr>
       <tr><td>Ctrl+O</td><td>Load floor plan</td></tr>
       <tr><td>Ctrl+S</td><td>Save project</td></tr>
       <tr><td>F5</td><td>Generate heat map</td></tr>
@@ -354,6 +375,7 @@
   </div>
 </div>
 
+<script src="walls.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
