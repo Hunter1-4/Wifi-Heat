@@ -7,10 +7,10 @@
 // AP model presets: {txPower24, txPower5, txPower6, gain24, gain5, gain6} all in dBm/dBi
 const AP_PRESETS = {
   cisco_9115:   { name: 'Cisco Catalyst 9115', txPower24: 20, txPower5: 20, txPower6: 0,  gain24: 3, gain5: 4, gain6: 0  },
-  cisco_9120:   { name: 'Cisco Catalyst 9120', txPower24: 20, txPower5: 20, txPower6: 20, gain24: 3, gain5: 5, gain6: 5  },
+  cisco_9120:   { name: 'Cisco Catalyst 9120', txPower24: 20, txPower5: 20, txPower6: 0, gain24: 3, gain5: 5, gain6: 0   },
   ruckus_r550:  { name: 'Ruckus R550',         txPower24: 23, txPower5: 23, txPower6: 0,  gain24: 3, gain5: 4, gain6: 0  },
-  ruckus_r750:  { name: 'Ruckus R750',         txPower24: 23, txPower5: 23, txPower6: 23, gain24: 4, gain5: 5, gain6: 5  },
-  ubiquiti_u6pro:{ name: 'Ubiquiti U6 Pro',   txPower24: 22, txPower5: 22, txPower6: 22, gain24: 3, gain5: 4, gain6: 4  },
+  ruckus_r750:  { name: 'Ruckus R750',         txPower24: 23, txPower5: 23, txPower6: 0, gain24: 4, gain5: 5, gain6: 0   },
+  ubiquiti_u6pro:{ name: 'Ubiquiti U6 Pro',   txPower24: 22, txPower5: 22, txPower6: 0, gain24: 3, gain5: 4, gain6: 0   },
   meraki_mr46:  { name: 'Meraki MR46',         txPower24: 20, txPower5: 20, txPower6: 0,  gain24: 3, gain5: 5, gain6: 0  },
   generic:      { name: 'Generic AP',          txPower24: 20, txPower5: 20, txPower6: 20, gain24: 3, gain5: 4, gain6: 4  },
 };
@@ -450,56 +450,60 @@ function rssiToHex(rssi) {
   return '#' + rgb.map(c => c.toString(16).padStart(2, '0')).join('');
 }
 
-function generateHeatmap() {
-  if (state.appMode === 'predictive') { generatePredictiveHeatmap(); return; }
+// Heat map rendered once in floor-plan coordinates, then drawn with the
+// current pan/zoom so it stays aligned with the plan.
+let heatmapImage = null;
 
+function renderHeatmap(sample) {
+  const W = state.planImg.width, H = state.planImg.height;
+  const k = Math.min(1, 400 / Math.max(W, H)); // heat map pixels per plan pixel
+  const off = document.createElement('canvas');
+  off.width = Math.max(1, Math.round(W * k));
+  off.height = Math.max(1, Math.round(H * k));
+  const octx = off.getContext('2d');
+  const imgData = octx.createImageData(off.width, off.height);
+  const data = imgData.data;
+
+  for (let y = 0; y < off.height; y++) {
+    for (let x = 0; x < off.width; x++) {
+      const rgb = rssiToRGB(sample((x + 0.5) * W / off.width, (y + 0.5) * H / off.height));
+      if (!rgb) continue;
+      const i = (y * off.width + x) * 4;
+      data[i] = rgb[0]; data[i + 1] = rgb[1]; data[i + 2] = rgb[2]; data[i + 3] = 210;
+    }
+  }
+  octx.putImageData(imgData, 0, 0);
+  heatmapImage = off;
+  drawHeatmapLayer();
+}
+
+function clearHeatmap() {
+  heatmapImage = null;
   clearCanvas('heatmap');
-  if (!state.pixelsPerFoot || !state.planImg) return;
+}
+
+function generateHeatmap() {
+  clearHeatmap();
+  if (!state.planImg || !state.pixelsPerFoot) {
+    alert('Load a floor plan and set the scale first.');
+    return;
+  }
+  if (state.appMode === 'predictive') { generatePredictiveHeatmap(); return; }
 
   const band = state.activeBand;
   const activeMeas = state.measurements.filter(m => getBandRSSI(m, band) !== null);
-  if (!activeMeas.length) return;
-
-  const W = cv.heatmap.width, H = cv.heatmap.height;
-  const opacity = document.getElementById('layer-heatmap-opacity').value / 100;
-
-  // Step size: ~quarter of a grid cell in screen pixels, min 4px
-  const gridPxScreen = state.gridSizeFt * state.pixelsPerFoot * state.zoom;
-  const step = Math.max(4, Math.round(gridPxScreen / 8));
-
-  const imgData = ctx.heatmap.createImageData(W, H);
-  const data = imgData.data;
-
-  for (let sy = 0; sy < H; sy += step) {
-    for (let sx = 0; sx < W; sx += step) {
-      const world = screenToWorld(sx, sy);
-      const rssi = predictRSSI(world.x, world.y, activeMeas, band);
-      if (rssi === null) continue;
-
-      const rgb = rssiToRGB(rssi);
-      if (!rgb) continue;
-
-      const alpha = Math.round(opacity * 200); // max 200/255 so plan shows through
-
-      for (let dy = 0; dy < step && sy + dy < H; dy++) {
-        for (let dx = 0; dx < step && sx + dx < W; dx++) {
-          const i = ((sy + dy) * W + (sx + dx)) * 4;
-          data[i]     = rgb[0];
-          data[i + 1] = rgb[1];
-          data[i + 2] = rgb[2];
-          data[i + 3] = alpha;
-        }
-      }
-    }
-  }
-
-  ctx.heatmap.putImageData(imgData, 0, 0);
+  if (!activeMeas.length) { alert(`No ${band} GHz readings entered yet.`); return; }
+  renderHeatmap((wx, wy) => predictRSSI(wx, wy, activeMeas, band));
 }
 
 function drawHeatmapLayer() {
-  if (!document.getElementById('layer-heatmap').checked) {
-    clearCanvas('heatmap');
-  }
+  clearCanvas('heatmap');
+  if (!heatmapImage || !state.planImg || !document.getElementById('layer-heatmap').checked) return;
+  ctx.heatmap.save();
+  ctx.heatmap.globalAlpha = document.getElementById('layer-heatmap-opacity').value / 100;
+  ctx.heatmap.drawImage(heatmapImage, state.offsetX, state.offsetY,
+    state.planImg.width * state.zoom, state.planImg.height * state.zoom);
+  ctx.heatmap.restore();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -509,7 +513,7 @@ function drawHeatmapLayer() {
 // Free Space Path Loss (dB) for distance in meters and frequency in MHz
 function fspl_dB(distMeters, freqMHz) {
   if (distMeters < 0.3) distMeters = 0.3; // min 1 foot
-  return 20 * Math.log10(distMeters) + 20 * Math.log10(freqMHz) + 32.44;
+  return 20 * Math.log10(distMeters) + 20 * Math.log10(freqMHz) - 27.55;
 }
 
 // Best-AP received signal at world coords (wx,wy) using FSPL + wall losses
@@ -545,39 +549,12 @@ function predictiveRSSI_AP(wx, wy, apList, band) {
 }
 
 function generatePredictiveHeatmap() {
-  clearCanvas('heatmap');
-  if (!state.pixelsPerFoot || !state.planImg) return;
   if (!state.apPlacements.length) {
     alert('Place at least one AP first (Place AP tool, key A).');
     return;
   }
-
-  const band    = state.activeBand;
-  const W       = cv.heatmap.width, H = cv.heatmap.height;
-  const opacity = document.getElementById('layer-heatmap-opacity').value / 100;
-  const step    = Math.max(3, Math.round(state.zoom * 4));
-
-  const imgData = ctx.heatmap.createImageData(W, H);
-  const data    = imgData.data;
-
-  for (let sy = 0; sy < H; sy += step) {
-    for (let sx = 0; sx < W; sx += step) {
-      const world = screenToWorld(sx, sy);
-      const rssi  = predictiveRSSI_AP(world.x, world.y, state.apPlacements, band);
-      if (rssi === null) continue;
-      const rgb   = rssiToRGB(rssi);
-      if (!rgb) continue;
-      const alpha = Math.round(opacity * 210);
-      for (let dy = 0; dy < step && sy + dy < H; dy++) {
-        for (let dx = 0; dx < step && sx + dx < W; dx++) {
-          const i = ((sy + dy) * W + (sx + dx)) * 4;
-          data[i] = rgb[0]; data[i+1] = rgb[1]; data[i+2] = rgb[2]; data[i+3] = alpha;
-        }
-      }
-    }
-  }
-
-  ctx.heatmap.putImageData(imgData, 0, 0);
+  const band = state.activeBand;
+  renderHeatmap((wx, wy) => predictiveRSSI_AP(wx, wy, state.apPlacements, band));
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -596,7 +573,7 @@ function handleMouseDown(e) {
     return;
   }
 
-  if (state.activeTool === 'pan' || e.button === 1) {
+  if (e.button === 1 || (state.activeTool === 'pan' && !state.scalePending)) {
     state.isPanning = true;
     state.panStartMouse = { x: sx, y: sy };
     state.panStartOffset = { x: state.offsetX, y: state.offsetY };
@@ -817,6 +794,8 @@ function finishScaleCalibration() {
   state.scalePending = false;
   state.scalePoint1 = null;
   state.scalePoint2 = null;
+  clearHeatmap();
+  regridMeasurements();
   cv.ui.style.cursor = getCursor();
   document.getElementById('stat-scale').textContent =
     state.pixelsPerFoot.toFixed(2) + ' px/ft';
@@ -964,6 +943,8 @@ function updateStats() {
   }
 }
 
+const esc = v => String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
 function updateMeasList() {
   const list = document.getElementById('meas-list');
   list.innerHTML = '';
@@ -971,11 +952,11 @@ function updateMeasList() {
     const div = document.createElement('div');
     div.className = 'meas-entry' + (m.id === state.selectedMeasId ? ' selected' : '');
     div.innerHTML = `
-      <div class="meas-loc">C${m.gx} R${m.gy}${m.notes ? ' · ' + m.notes : ''}</div>
+      <div class="meas-loc">C${m.gx} R${m.gy}${m.notes ? ' · ' + esc(m.notes) : ''}</div>
       <div class="meas-vals">
-        ${m.r24 ? `<span class="meas-val"><span class="lbl">2.4G </span>${m.r24} dBm</span>` : ''}
-        ${m.r5  ? `<span class="meas-val"><span class="lbl">5G </span>${m.r5} dBm</span>` : ''}
-        ${m.r6  ? `<span class="meas-val"><span class="lbl">6G </span>${m.r6} dBm</span>` : ''}
+        ${m.r24 ? `<span class="meas-val"><span class="lbl">2.4G </span>${esc(m.r24)} dBm</span>` : ''}
+        ${m.r5  ? `<span class="meas-val"><span class="lbl">5G </span>${esc(m.r5)} dBm</span>` : ''}
+        ${m.r6  ? `<span class="meas-val"><span class="lbl">6G </span>${esc(m.r6)} dBm</span>` : ''}
       </div>`;
     div.addEventListener('click', () => {
       state.selectedMeasId = m.id;
@@ -1028,12 +1009,16 @@ function saveAP() {
   const ap = state.apPlacements.find(a => a.id === state.selectedApId);
   if (!ap) return;
   ap.name       = document.getElementById('ap-name').value || ('AP-' + state.apPlacements.indexOf(ap));
-  ap.txPower24  = parseFloat(document.getElementById('ap-tx24').value)   || 20;
-  ap.gain24     = parseFloat(document.getElementById('ap-gain24').value) || 3;
-  ap.txPower5   = parseFloat(document.getElementById('ap-tx5').value)    || 20;
-  ap.gain5      = parseFloat(document.getElementById('ap-gain5').value)  || 4;
-  ap.txPower6   = parseFloat(document.getElementById('ap-tx6').value)    || 20;
-  ap.gain6      = parseFloat(document.getElementById('ap-gain6').value)  || 4;
+  const num = (id, fallback) => {
+    const v = parseFloat(document.getElementById(id).value);
+    return Number.isFinite(v) ? v : fallback;
+  };
+  ap.txPower24  = num('ap-tx24', 20);
+  ap.gain24     = num('ap-gain24', 3);
+  ap.txPower5   = num('ap-tx5', 20);
+  ap.gain5      = num('ap-gain5', 4);
+  ap.txPower6   = num('ap-tx6', 20);
+  ap.gain6      = num('ap-gain6', 4);
   updateAPStats();
   updateAPList();
   redrawAll();
@@ -1063,7 +1048,7 @@ function updateAPList() {
     div.innerHTML = `
       <div class="ap-icon">📡</div>
       <div class="ap-info">
-        <div class="ap-name">${ap.name || 'AP-' + (idx+1)}</div>
+        <div class="ap-name">${esc(ap.name || 'AP-' + (idx+1))}</div>
         <div class="ap-bands">${bands} · ${ap.txPower5}/${ap.gain5} dBm/dBi</div>
       </div>`;
     div.addEventListener('click', () => {
@@ -1105,7 +1090,7 @@ function setMode(mode) {
   if (mode === 'predictive' && state.activeTool === 'measure') setActiveTool('placeap');
   if (mode === 'survey'     && state.activeTool === 'placeap') setActiveTool('pan');
 
-  clearCanvas('heatmap');
+  clearHeatmap();
   redrawAll();
 }
 
@@ -1120,6 +1105,7 @@ async function loadFloorPlan() {
   img.onload = () => {
     state.planImg = img;
     state.planDataUrl = result.dataUrl;
+    clearHeatmap();
     // Fit to window
     fitPlanToWindow();
     document.getElementById('canvas-placeholder').classList.add('hidden');
@@ -1159,6 +1145,18 @@ async function openProject() {
   const data = await window.electronAPI.openProject();
   if (!data) return;
 
+  clearHeatmap();
+  state.planImg = null;
+  state.planDataUrl = null;
+  state.undoStack = [];
+  state.selectedCell = null;
+  state.selectedMeasId = null;
+  state.selectedApId = null;
+  hideMeasForm();
+  hideAPForm();
+  document.getElementById('canvas-placeholder').classList.remove('hidden');
+  document.getElementById('stat-scale').textContent = 'Not set';
+  document.getElementById('sb-scale').textContent = 'Scale: not set';
   state.walls        = data.walls || [];
   state.measurements = data.measurements || [];
   state.apPlacements = data.apPlacements || [];
@@ -1253,7 +1251,7 @@ function buildWallTypeList() {
 function handleKeyDown(e) {
   const tag = document.activeElement.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveMeasurement(); }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (state.appMode === 'predictive') saveAP(); else saveMeasurement(); }
     return;
   }
 
@@ -1304,6 +1302,15 @@ function zoomAround(cx, cy, factor) {
   redrawAll();
 }
 
+function regridMeasurements() {
+  for (const m of state.measurements) Object.assign(m, (({ gx, gy }) => ({ gx, gy }))(snapToGrid(m.cx, m.cy)));
+  state.selectedCell = null;
+  state.selectedMeasId = null;
+  hideMeasForm();
+  updateMeasList();
+  redrawAll();
+}
+
 // ═══════════════════════════════════════════════════════════════
 // MENU EVENT WIRING
 // ═══════════════════════════════════════════════════════════════
@@ -1316,7 +1323,7 @@ function wireMenuEvents() {
   api.onMenu('menu:exportPNG',         () => exportPNG());
   api.onMenu('menu:print',             () => printView());
   api.onMenu('menu:undo',              () => handleKeyDown({ ctrlKey: true, key: 'z', preventDefault: () => {} }));
-  api.onMenu('menu:deleteSelected',    () => deleteSelectedMeasurement());
+  api.onMenu('menu:deleteSelected',    () => { if (state.appMode === 'predictive') deleteSelectedAP(); else deleteSelectedMeasurement(); });
   api.onMenu('menu:clearMeasurements', () => { if (confirm('Delete all measurements?')) { state.measurements=[]; updateStats(); updateMeasList(); hideMeasForm(); drawPoints(); }});
   api.onMenu('menu:clearWalls',        () => { if (confirm('Delete all walls?')) { state.walls=[]; updateStats(); drawWalls(); }});
   api.onMenu('menu:zoomIn',            () => zoomAround(cv.ui.width/2, cv.ui.height/2, 1.2));
@@ -1346,11 +1353,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // Toolbar buttons
   document.getElementById('btn-load-plan').addEventListener('click', loadFloorPlan);
   document.getElementById('btn-load-plan-2').addEventListener('click', loadFloorPlan);
-  document.getElementById('btn-set-scale').addEventListener('click', () => {
-    document.getElementById('modal-scale').style.display = 'flex';
-  });
   document.getElementById('btn-gen-heatmap').addEventListener('click', generateHeatmap);
-  document.getElementById('btn-clear-heatmap').addEventListener('click', () => { clearCanvas('heatmap'); });
+  document.getElementById('btn-clear-heatmap').addEventListener('click', clearHeatmap);
   document.getElementById('btn-export-png').addEventListener('click', exportPNG);
   document.getElementById('btn-print').addEventListener('click', printView);
   document.getElementById('btn-save-project').addEventListener('click', saveProject);
@@ -1371,6 +1375,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Band selector
   document.getElementById('band-select').addEventListener('change', e => {
     state.activeBand = e.target.value;
+    if (heatmapImage) { clearHeatmap(); generateHeatmap(); }
     updateStats();
     if (state.appMode === 'survey') drawPoints();
     else redrawAll();
@@ -1379,7 +1384,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Grid size
   document.getElementById('grid-size-input').addEventListener('change', e => {
     const v = parseInt(e.target.value);
-    if (v >= 5 && v <= 200) { state.gridSizeFt = v; redrawAll(); }
+    if (v >= 5 && v <= 200) { state.gridSizeFt = v; regridMeasurements(); }
   });
 
   // Tool buttons
@@ -1392,7 +1397,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById(id).addEventListener('change', redrawAll);
   });
   document.getElementById('layer-plan-opacity').addEventListener('input', drawFloorPlan);
-  document.getElementById('layer-heatmap-opacity').addEventListener('input', generateHeatmap);
+  document.getElementById('layer-heatmap-opacity').addEventListener('input', drawHeatmapLayer);
 
   // Measurement form
   document.getElementById('btn-save-meas').addEventListener('click', saveMeasurement);

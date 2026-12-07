@@ -48,7 +48,7 @@ function buildMenu() {
       label: 'Edit',
       submenu: [
         { label: 'Undo',   accelerator: 'CmdOrCtrl+Z', click: () => mainWindow.webContents.send('menu:undo') },
-        { label: 'Delete Selected', accelerator: 'Delete', click: () => mainWindow.webContents.send('menu:deleteSelected') },
+        { label: 'Delete Selected', accelerator: 'Delete', registerAccelerator: false, click: () => mainWindow.webContents.send('menu:deleteSelected') },
         { type: 'separator' },
         { label: 'Clear All Measurements', click: () => mainWindow.webContents.send('menu:clearMeasurements') },
         { label: 'Clear All Walls',        click: () => mainWindow.webContents.send('menu:clearWalls') },
@@ -91,7 +91,7 @@ ipcMain.handle('dialog:openImage', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Load Floor Plan',
     filters: [
-      { name: 'Images', extensions: ['png','jpg','jpeg','gif','bmp','webp','tif','tiff'] },
+      { name: 'Images', extensions: ['png','jpg','jpeg','gif','bmp','webp'] },
       { name: 'All Files', extensions: ['*'] }
     ],
     properties: ['openFile']
