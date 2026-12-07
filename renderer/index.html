@@ -47,7 +47,6 @@
       <div class="panel-section">
         <div class="panel-title">Tools</div>
         <button class="tool-btn active" data-tool="pan">✋ Pan <span class="t-key">V</span></button>
-        <button class="tool-btn" data-tool="wall">🧱 Draw Wall <span class="t-key">W</span></button>
         <button class="tool-btn survey-only" data-tool="measure">📶 Enter Reading <span class="t-key">M</span></button>
         <button class="tool-btn" data-tool="placeap">📡 Place AP <span class="t-key">A</span></button>
         <button class="tool-btn" data-tool="ruler">📐 Measure <span class="t-key">D</span></button>
@@ -55,9 +54,8 @@
       </div>
 
       <div class="panel-section">
-        <div class="panel-title">Wall Type</div>
-        <button class="btn-primary full" id="btn-detect-walls" style="margin-bottom:8px">🔍 Find Walls on Plan</button>
-        <div id="wall-type-list"></div>
+        <div class="panel-title">Walls</div>
+        <button class="btn-primary full" id="btn-detect-walls" style="margin-bottom:8px">🏢 Trace Exterior Walls</button>
       </div>
 
       <div class="panel-section">
@@ -122,6 +120,8 @@
       <canvas id="canvas-grid"    class="cv"></canvas>
       <canvas id="canvas-points"  class="cv"></canvas>
       <canvas id="canvas-ui"      class="cv"></canvas>
+      <div class="scrollbar" id="scroll-x"><div class="scroll-thumb"></div></div>
+      <div class="scrollbar" id="scroll-y"><div class="scroll-thumb"></div></div>
       <div id="canvas-placeholder">
         <div class="placeholder-icon">📡</div>
         <div class="placeholder-title">WiFi HeatMapper</div>
@@ -150,7 +150,6 @@
                 <option value="cisco_9120">Cisco 9120</option>
                 <option value="ruckus_r550">Ruckus R550</option>
                 <option value="ruckus_r750">Ruckus R750</option>
-                <option value="ubiquiti_u6pro">Ubiquiti U6 Pro</option>
                 <option value="meraki_mr46">Meraki MR46</option>
                 <option value="generic">Generic AP</option>
               </select>
@@ -288,13 +287,10 @@
       <button class="btn-primary" id="scale-measure">Measure</button>
     </div>
     <div class="modal-status" id="scale-note"></div>
-    <p class="modal-body mt8">Or set it from a dimension you know:</p>
-    <div class="form-row mt8" style="align-items:center;gap:8px">
-      <input type="text" inputmode="decimal" data-num class="form-input" id="scale-dist-ft" placeholder="e.g. 40" style="width:80px">
-      <span class="unit">feet</span>
+    <p class="modal-body mt8">Or click two points a known distance apart:</p>
+    <div class="form-row mt8">
       <button class="btn-ghost" id="scale-start">Click Two Points</button>
     </div>
-    <div class="modal-status" id="scale-status"></div>
     <div class="modal-actions">
       <button class="btn-ghost" id="scale-cancel">Close</button>
     </div>
@@ -305,7 +301,7 @@
 <div class="modal-backdrop" id="modal-walls" style="display:none">
   <div class="modal">
     <h2>What are the walls made of?</h2>
-    <p class="modal-body">The app will find the walls on the plan. Set the scale first: <strong id="walls-scale"></strong></p>
+    <p class="modal-body">Pick the materials, then trace the outside walls. The app finds the interior walls inside your outline. Current scale: <strong id="walls-scale"></strong></p>
     <div class="form-row mt8" style="align-items:center;gap:8px">
       <label class="form-label" style="width:100px">Interior walls:</label>
       <select id="walls-interior" class="tb-select" style="flex:1"></select>
@@ -316,8 +312,22 @@
     </div>
     <div class="modal-actions">
       <button class="btn-ghost" id="walls-cancel">Cancel</button>
-      <button class="btn-ghost" id="walls-all">Search Whole Sheet</button>
-      <button class="btn-primary" id="walls-box">Box the Building</button>
+      <button class="btn-primary" id="walls-trace">Draw Exterior Walls</button>
+    </div>
+  </div>
+</div>
+
+<!-- Distance Modal -->
+<div class="modal-backdrop" id="modal-distance" style="display:none">
+  <div class="modal">
+    <h2>How far apart are those points?</h2>
+    <div class="form-row mt8" style="align-items:center;gap:8px">
+      <input type="text" inputmode="decimal" data-num class="form-input" id="scale-dist-ft" placeholder="e.g. 40" style="width:90px">
+      <span class="unit">feet</span>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-ghost" id="distance-cancel">Cancel</button>
+      <button class="btn-primary" id="distance-ok">Set Scale</button>
     </div>
   </div>
 </div>
@@ -332,16 +342,12 @@
 
 <!-- PDF Page Modal -->
 <div class="modal-backdrop" id="modal-pdf" style="display:none">
-  <div class="modal">
-    <h2>Choose PDF Page</h2>
-    <p class="modal-body">This PDF has <strong id="pdf-count"></strong> pages. Which one is the floor plan?</p>
-    <div class="form-row mt8" style="align-items:center;gap:8px">
-      <label class="form-label" style="white-space:nowrap">Page:</label>
-      <input type="text" inputmode="decimal" data-num class="form-input" id="pdf-page" min="1" value="1" style="width:80px">
-    </div>
+  <div class="modal" style="width:min(900px,92vw)">
+    <h2>Choose a Page</h2>
+    <p class="modal-body">This PDF has <strong id="pdf-count"></strong> pages. Click the floor plan.</p>
+    <div id="pdf-grid"></div>
     <div class="modal-actions">
       <button class="btn-ghost" id="pdf-cancel">Cancel</button>
-      <button class="btn-primary" id="pdf-ok">Load Page</button>
     </div>
   </div>
 </div>
@@ -352,7 +358,6 @@
     <h2>Keyboard Shortcuts</h2>
     <table class="shortcut-table">
       <tr><td>V</td><td>Pan tool</td></tr>
-      <tr><td>W</td><td>Draw Wall tool</td></tr>
       <tr><td>M</td><td>Enter Reading tool</td></tr>
       <tr><td>E</td><td>Erase tool</td></tr>
       <tr><td>D</td><td>Measure distance</td></tr>
@@ -363,11 +368,10 @@
       <tr><td>Ctrl+=</td><td>Zoom in</td></tr>
       <tr><td>Ctrl+−</td><td>Zoom out</td></tr>
       <tr><td>Ctrl+0</td><td>Fit to window</td></tr>
-      <tr><td>Ctrl+Z</td><td>Undo last wall</td></tr>
-      <tr><td>Esc</td><td>Cancel drawing / deselect</td></tr>
+            <tr><td>Esc</td><td>Cancel drawing / deselect</td></tr>
       <tr><td>Enter</td><td>Save current reading</td></tr>
       <tr><td>Del</td><td>Delete selected reading/wall</td></tr>
-      <tr><td>Right-click</td><td>Cancel wall segment</td></tr>
+      <tr><td>Right-click</td><td>Undo a traced corner</td></tr>
     </table>
     <div class="modal-actions">
       <button class="btn-primary" id="shortcuts-close">Close</button>

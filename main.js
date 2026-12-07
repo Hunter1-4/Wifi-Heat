@@ -47,7 +47,6 @@ function buildMenu() {
     {
       label: 'Edit',
       submenu: [
-        { label: 'Undo',   accelerator: 'CmdOrCtrl+Z', click: () => mainWindow.webContents.send('menu:undo') },
         { label: 'Delete Selected', accelerator: 'Delete', registerAccelerator: false, click: () => mainWindow.webContents.send('menu:deleteSelected') },
         { type: 'separator' },
         { label: 'Clear All Measurements', click: () => mainWindow.webContents.send('menu:clearMeasurements') },

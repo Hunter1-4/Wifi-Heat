@@ -10,10 +10,51 @@ const AP_PRESETS = {
   cisco_9120:   { name: 'Cisco Catalyst 9120', txPower24: 20, txPower5: 20, txPower6: 0, gain24: 3, gain5: 5, gain6: 0   },
   ruckus_r550:  { name: 'Ruckus R550',         txPower24: 23, txPower5: 23, txPower6: 0,  gain24: 3, gain5: 4, gain6: 0  },
   ruckus_r750:  { name: 'Ruckus R750',         txPower24: 23, txPower5: 23, txPower6: 0, gain24: 4, gain5: 5, gain6: 0   },
-  ubiquiti_u6pro:{ name: 'Ubiquiti U6 Pro',   txPower24: 22, txPower5: 22, txPower6: 0, gain24: 3, gain5: 4, gain6: 0   },
   meraki_mr46:  { name: 'Meraki MR46',         txPower24: 20, txPower5: 20, txPower6: 0,  gain24: 3, gain5: 5, gain6: 0  },
   generic:      { name: 'Generic AP',          txPower24: 20, txPower5: 20, txPower6: 20, gain24: 3, gain5: 4, gain6: 4  },
 };
+
+// UniFi: [2.4 tx, gain, 5 tx, gain, 6 tx, gain] from techspecs.ui.com, Dec 2026. 0 = no radio.
+const UNIFI_APS = {
+  'U7 Lite': [23, 4, 24, 5, 0, 0],
+  'U7 Long-Range': [26, 4, 27, 6, 0, 0],
+  'U7 Pro': [23, 4, 26, 6, 23, 5.8],
+  'U7 Pro Max': [23, 4, 29, 6, 23, 5.9],
+  'U7 Pro XG': [23, 4, 26, 5, 24, 6],
+  'U7 Pro XGS': [23, 4, 29, 6, 24, 6],
+  'U7 Pro Wall': [22, 4, 26, 5, 23, 6],
+  'U7 Pro XG Wall': [23, 4, 26, 6, 24, 6],
+  'U7 In-Wall': [23, 4, 24, 8, 0, 0],
+  'U7 Pro Outdoor': [23, 8, 26, 11, 26, 10],
+  'U7 Outdoor': [23, 8, 26, 12.5, 0, 0],
+  'U7 Mesh': [23, 3, 24, 6, 0, 0],
+  'U7 Mesh Wall': [23, 6, 24, 6, 0, 0],
+  'U7 Industrial': [23, 8, 24, 10, 0, 0],
+  'E7': [23, 5, 30, 6, 24, 6],
+  'E7 Campus': [23, 9, 30, 12, 30, 12],
+  'E7 Campus Indoor': [23, 9, 30, 12, 30, 12],
+  'U6 Lite': [23, 2.8, 23, 3, 0, 0],
+  'U6+': [23, 3, 23, 5.4, 0, 0],
+  'U6 Pro': [22, 4, 26, 6, 0, 0],
+  'U6 Long-Range': [26, 4, 26, 5.5, 0, 0],
+  'U6 Enterprise': [22, 3.2, 26, 5.3, 26, 6],
+  'U6 Enterprise In-Wall': [22, 4, 26, 5.8, 26, 5.8],
+  'U6 In-Wall': [22, 5, 26, 5.9, 0, 0],
+  'U6 Mesh': [22, 3, 26, 5, 0, 0],
+  'U6 Mesh Pro': [22, 8, 27, 8, 0, 0],
+  'U6 Extender': [22, 5, 26, 6, 0, 0],
+  'UAP AC Lite': [20, 3, 20, 3, 0, 0],
+  'UAP AC LR': [24, 3, 22, 3, 0, 0],
+  'UAP AC Pro': [22, 3, 22, 3, 0, 0],
+  'UAP nanoHD': [23, 2.8, 26, 3, 0, 0],
+  'UAP In-Wall HD': [23, 1.8, 26, 4, 0, 0],
+  'UAP AC In-Wall': [20, 1, 20, 2, 0, 0],
+  'UAP AC Mesh': [20, 3, 20, 4, 0, 0],
+  'UAP AC Mesh Pro': [22, 8, 22, 8, 0, 0],
+};
+for (const [model, [txPower24, gain24, txPower5, gain5, txPower6, gain6]] of Object.entries(UNIFI_APS)) {
+  AP_PRESETS['unifi:' + model] = { name: 'UniFi ' + model, txPower24, txPower5, txPower6, gain24, gain5, gain6 };
+}
 
 const WALL_TYPES = {
   opening:   { label: 'Opening / Doorway',       attn24:  0, attn5:  0, attn6:  0, color: '#22c55e' },
@@ -54,7 +95,8 @@ const state = {
   pxPerInch: null,       // plan pixels per paper inch (PDF plans only)
   scaleLabel: '',
   ruler: null,           // {p1, p2} for the Measure tool
-  areaPick: null,        // {p1} while the user boxes the building
+  trace: null,           // corners while the user traces the exterior walls
+  perimeter: null,       // finished exterior outline, world coords
   materials: { interior: 'drywall', exterior: 'brick' },
 
   // Data
@@ -290,7 +332,8 @@ function drawUIOverlay() {
       ctx.ui.setLineDash([5, 3]);
       ctx.ui.beginPath();
       ctx.ui.moveTo(p1s.x, p1s.y);
-      ctx.ui.lineTo(state.mouseX, state.mouseY);
+      const end = state.scalePoint2 ? worldToScreen(state.scalePoint2.x, state.scalePoint2.y) : { x: state.mouseX, y: state.mouseY };
+      ctx.ui.lineTo(end.x, end.y);
       ctx.ui.stroke();
       ctx.ui.beginPath();
       ctx.ui.arc(p1s.x, p1s.y, 5, 0, Math.PI * 2);
@@ -323,33 +366,23 @@ function drawUIOverlay() {
     ctx.ui.restore();
   }
 
-  // Boxing the building
-  if (state.areaPick && state.areaPick.p1) {
-    const a = worldToScreen(state.areaPick.p1.x, state.areaPick.p1.y);
+  // Tracing the exterior walls
+  if (state.trace && state.trace.length) {
+    const pts = state.trace.map(p => worldToScreen(p.x, p.y));
     ctx.ui.save();
     ctx.ui.strokeStyle = '#e11d48';
-    ctx.ui.lineWidth = 2;
-    ctx.ui.strokeRect(a.x, a.y, state.mouseX - a.x, state.mouseY - a.y);
-    ctx.ui.restore();
-  }
-
-  // Wall drawing in progress
-  if (state.activeTool === 'wall' && state.wallDrawStart) {
-    const p1s = worldToScreen(state.wallDrawStart.x, state.wallDrawStart.y);
-    const wt = WALL_TYPES[state.activeWallType] || WALL_TYPES.drywall;
-    ctx.ui.save();
-    ctx.ui.strokeStyle = wt.color;
+    ctx.ui.fillStyle = '#e11d48';
     ctx.ui.lineWidth = 3;
-    ctx.ui.lineCap = 'round';
-    ctx.ui.setLineDash([4, 3]);
     ctx.ui.beginPath();
-    ctx.ui.moveTo(p1s.x, p1s.y);
+    ctx.ui.moveTo(pts[0].x, pts[0].y);
+    pts.slice(1).forEach(p => ctx.ui.lineTo(p.x, p.y));
     ctx.ui.lineTo(state.mouseX, state.mouseY);
     ctx.ui.stroke();
-    ctx.ui.beginPath();
-    ctx.ui.arc(p1s.x, p1s.y, 5, 0, Math.PI * 2);
-    ctx.ui.fillStyle = wt.color;
-    ctx.ui.fill();
+    for (const [i, p] of pts.entries()) {
+      ctx.ui.beginPath();
+      ctx.ui.arc(p.x, p.y, i === 0 ? 7 : 4, 0, Math.PI * 2);
+      ctx.ui.fill();
+    }
     ctx.ui.restore();
   }
 
@@ -371,7 +404,7 @@ function drawUIOverlay() {
   }
 
   // Crosshair for wall and scale tools
-  if ((state.activeTool === 'wall' || state.scalePending) && state.planImg) {
+  if (state.scalePending && state.planImg) {
     ctx.ui.save();
     ctx.ui.strokeStyle = 'rgba(255,255,255,0.3)';
     ctx.ui.lineWidth = 1;
@@ -413,6 +446,7 @@ function drawAPs() {
 }
 
 function redrawAll() {
+  updateScrollbars();
   drawFloorPlan();
   drawHeatmapLayer();
   drawWalls();
@@ -445,10 +479,10 @@ function segmentsIntersect(p1, p2, p3, p4) {
   const dx = p3.x - p1.x, dy = p3.y - p1.y;
   const t = (dx * d2y - dy * d2x) / cross;
   const u = (dx * d1y - dy * d1x) / cross;
-  return t > 0.01 && t < 0.99 && u > 0.01 && u < 0.99;
+  return t > 0.01 && t < 0.99 && u >= 0 && u <= 1;
 }
 
-const COVER_FT = 40; // colour nothing farther than this from a reading or AP
+const COVER_FT = 30; // survey colours stop this far from a reading
 
 function isCovered(wx, wy, points) {
   const reach = COVER_FT * state.pixelsPerFoot;
@@ -531,6 +565,44 @@ function rssiToHex(rssi) {
 // Heat map rendered once in floor-plan coordinates, then drawn with the
 // current pan/zoom so it stays aligned with the plan.
 let heatmapImage = null;
+let heatmapDetail = 400;   // long side in pixels; lower while an AP is dragged
+let apDrag = null;         // {ap, dx, dy, moved}
+let dragFrame = 0;
+
+// Redraw coverage after an AP is placed or moved, without pressing Generate
+function autoGenerate() {
+  if (!state.planImg || !state.pixelsPerFoot) return;
+  if (state.appMode !== 'predictive') { refreshHeatmap(); return; }
+  if (!state.perimeter) {
+    document.getElementById('sb-hint').textContent = 'Trace Exterior Walls to see coverage';
+    return;
+  }
+  if (!state.apPlacements.length) { clearHeatmap(); return; }
+  const band = state.activeBand;
+  renderHeatmap((wx, wy) => predictiveRSSI_AP(wx, wy, state.apPlacements, band));
+}
+
+function apAt(sx, sy) {
+  return state.apPlacements.find(ap => {
+    const p = worldToScreen(ap.wx, ap.wy);
+    return Math.hypot(sx - p.x, sy - p.y) < 16;
+  });
+}
+
+function dragAP(world) {
+  apDrag.ap.wx = world.x - apDrag.dx;
+  apDrag.ap.wy = world.y - apDrag.dy;
+  apDrag.moved = true;
+  redrawAll();
+  if (dragFrame) return; // one rough redraw at a time
+  dragFrame = requestAnimationFrame(() => {
+    dragFrame = 0;
+    if (!apDrag) return;
+    heatmapDetail = 160;
+    autoGenerate();
+    heatmapDetail = 400;
+  });
+}
 
 // Three box blurs in a row, close to a Gaussian
 function blur(src, w, h, r) {
@@ -569,7 +641,7 @@ function signalColor(rssi) {
 
 function renderHeatmap(sample) {
   const W = state.planImg.width, H = state.planImg.height;
-  const k = Math.min(1, 400 / Math.max(W, H)); // heat map pixels per plan pixel
+  const k = Math.min(1, heatmapDetail / Math.max(W, H)); // heat map pixels per plan pixel
   const off = document.createElement('canvas');
   off.width = Math.max(1, Math.round(W * k));
   off.height = Math.max(1, Math.round(H * k));
@@ -588,9 +660,11 @@ function renderHeatmap(sample) {
 
   // Radio signal does not stop on a hard line: soften wall shadows and the
   // coverage edge over a few feet
-  const radius = Math.max(1, Math.round(3 * state.pixelsPerFoot * k));
+  const radius = Math.max(1, Math.round((state.appMode === 'predictive' ? 1 : 3) * state.pixelsPerFoot * k));
   const sum = blur(value, off.width, off.height, radius);
   const share = blur(covered, off.width, off.height, radius);
+  // what a fully covered sheet would blur to, so the paper edges do not fade
+  const full = blur(new Float32Array(n).fill(1), off.width, off.height, radius);
 
   const imgData = octx.createImageData(off.width, off.height);
   const data = imgData.data;
@@ -598,7 +672,15 @@ function renderHeatmap(sample) {
     if (share[i] < 0.02) continue;
     const rgb = signalColor(sum[i] / share[i]);
     data[i * 4] = rgb[0]; data[i * 4 + 1] = rgb[1]; data[i * 4 + 2] = rgb[2];
-    data[i * 4 + 3] = Math.round(210 * Math.min(1, share[i] * 1.4));
+    let alpha = 210 * Math.min(1, share[i] / full[i] * 1.4);
+    if (state.perimeter) {
+      const p = { x: (i % off.width + 0.5) * W / off.width, y: (Math.floor(i / off.width) + 0.5) * H / off.height };
+      if (!insideOutline(p, state.perimeter)) {
+        const left = OUTSIDE_FT - distToOutline(p, state.perimeter) / state.pixelsPerFoot;
+        alpha *= Math.max(0, Math.min(1, left / 4));
+      }
+    }
+    data[i * 4 + 3] = Math.round(alpha);
   }
   octx.putImageData(imgData, 0, 0);
   heatmapImage = off;
@@ -623,14 +705,19 @@ function generateHeatmap() {
   if (!activeMeas.length) { alert(`No ${band} GHz readings entered yet.`); return; }
   renderHeatmap(surveyEstimator(activeMeas, band));
   if (!state.walls.length) {
-    document.getElementById('sb-hint').textContent = 'No walls yet: use Find Walls on Plan so skipped squares account for them';
+    document.getElementById('sb-hint').textContent = 'No walls yet: use Trace Exterior Walls so skipped squares account for them';
   }
 }
 
 // Redraw an existing survey map after its readings or walls change
 function refreshHeatmap() {
-  if (!heatmapImage || state.appMode !== 'survey') return;
+  if (!heatmapImage) return;
   const band = state.activeBand;
+  if (state.appMode === 'predictive') {
+    if (state.apPlacements.length) renderHeatmap((wx, wy) => predictiveRSSI_AP(wx, wy, state.apPlacements, band));
+    else clearHeatmap();
+    return;
+  }
   const meas = state.measurements.filter(m => getBandRSSI(m, band) !== null);
   if (meas.length) renderHeatmap(surveyEstimator(meas, band));
   else clearHeatmap();
@@ -650,10 +737,14 @@ function drawHeatmapLayer() {
 // PREDICTIVE AP HEAT MAP
 // ═══════════════════════════════════════════════════════════════
 
-// Free Space Path Loss (dB) for distance in meters and frequency in MHz
-function fspl_dB(distMeters, freqMHz) {
+// Indoor path loss (dB): free space for the first metre, then a steeper falloff
+// because furniture, people and ceilings absorb signal. 2 would be open air.
+const INDOOR_EXPONENT = 3;
+
+function pathLoss_dB(distMeters, freqMHz) {
   if (distMeters < 0.3) distMeters = 0.3; // min 1 foot
-  return 20 * Math.log10(distMeters) + 20 * Math.log10(freqMHz) - 27.55;
+  const firstMetre = 20 * Math.log10(freqMHz) - 27.55;
+  return firstMetre + 10 * (distMeters < 1 ? 2 : INDOOR_EXPONENT) * Math.log10(distMeters);
 }
 
 // Best-AP received signal at world coords (wx,wy) using FSPL + wall losses
@@ -682,7 +773,7 @@ function predictiveRSSI_AP(wx, wy, apList, band) {
       }
     }
 
-    const rssi = txPower + gain - fspl_dB(distM, freqMHz) - wallAttn;
+    const rssi = txPower + gain - pathLoss_dB(distM, freqMHz) - wallAttn;
     if (best === null || rssi > best) best = rssi;
   }
   return best;
@@ -693,10 +784,9 @@ function generatePredictiveHeatmap() {
     alert('Place at least one AP first (Place AP tool, key A).');
     return;
   }
-  if (!state.walls.length) { openWallsDialog(); return; }
+  if (!state.perimeter) { openWallsDialog(); return; }
   const band = state.activeBand;
-  const points = state.apPlacements.map(ap => ({ x: ap.wx, y: ap.wy }));
-  renderHeatmap((wx, wy) => isCovered(wx, wy, points) ? predictiveRSSI_AP(wx, wy, state.apPlacements, band) : null);
+  renderHeatmap((wx, wy) => predictiveRSSI_AP(wx, wy, state.apPlacements, band));
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -710,14 +800,26 @@ function handleMouseDown(e) {
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
 
+  if (state.trace && e.button !== 1) {
+    if (e.button === 2) { state.trace.pop(); drawUIOverlay(); } else traceClick(sx, sy);
+    return;
+  }
+
+  const grabbed = e.button === 0 && !state.scalePending && (state.activeTool === 'pan' || state.activeTool === 'placeap') && apAt(sx, sy);
+  if (grabbed) {
+    const world = screenToWorld(sx, sy);
+    apDrag = { ap: grabbed, dx: world.x - grabbed.wx, dy: world.y - grabbed.wy, moved: false };
+    selectAP(grabbed.id);
+    cv.ui.style.cursor = 'grabbing';
+    return;
+  }
+
   if (e.button === 2) {
     // Right-click cancels wall drawing
     if (state.activeTool === 'wall') state.wallDrawStart = null;
     drawUIOverlay();
     return;
   }
-
-  if (state.areaPick && e.button === 0) { pickAreaClick(screenToWorld(sx, sy)); return; }
 
   if (e.button === 1 || (state.activeTool === 'pan' && !state.scalePending)) {
     state.isPanning = true;
@@ -736,24 +838,16 @@ function handleMouseDown(e) {
   }
 
   if (state.scalePending) {
+    if (state.scalePoint2) return;
     const world = screenToWorld(sx, sy);
     if (!state.scalePoint1) {
       state.scalePoint1 = world;
-      document.getElementById('scale-status').textContent = 'Point 1 set. Click the second point.';
+      document.getElementById('sb-hint').textContent = 'Scale: now click the second point';
     } else {
+      if (Math.hypot(world.x - state.scalePoint1.x, world.y - state.scalePoint1.y) < 1) return;
       state.scalePoint2 = world;
-      finishScaleCalibration();
-    }
-    return;
-  }
-
-  if (state.activeTool === 'wall' && state.planImg) {
-    const world = screenToWorld(sx, sy);
-    if (!state.wallDrawStart) {
-      state.wallDrawStart = world;
-    } else {
-      addWall(state.wallDrawStart, world, state.activeWallType);
-      state.wallDrawStart = world; // chain segments
+      drawUIOverlay();
+      askScaleDistance();
     }
     return;
   }
@@ -800,6 +894,7 @@ function handleMouseDown(e) {
     updateAPStats();
     updateAPList();
     redrawAll();
+    autoGenerate();
     return;
   }
 }
@@ -808,6 +903,8 @@ function handleMouseMove(e) {
   const rect = cv.ui.getBoundingClientRect();
   state.mouseX = e.clientX - rect.left;
   state.mouseY = e.clientY - rect.top;
+
+  if (apDrag) { dragAP(screenToWorld(state.mouseX, state.mouseY)); return; }
 
   if (state.isPanning) {
     state.offsetX = state.panStartOffset.x + (state.mouseX - state.panStartMouse.x);
@@ -824,13 +921,32 @@ function handleMouseMove(e) {
 
   if (state.pixelsPerFoot) {
     const cell = snapToGrid(world.x, world.y);
-    document.getElementById('sb-cell').textContent = `Cell C${cell.gx}R${cell.gy}`;
+    let text = `Cell C${cell.gx}R${cell.gy}`;
+    if (state.appMode === 'predictive' && state.apPlacements.length) {
+      const band = state.activeBand;
+      let best = null, walls = 0;
+      for (const ap of state.apPlacements) {
+        const v = predictiveRSSI_AP(world.x, world.y, [ap], band);
+        if (v === null || (best !== null && v <= best)) continue;
+        best = v;
+        walls = wallsBetween(world, { x: ap.wx, y: ap.wy }, band).count;
+      }
+      if (best !== null) text += `  ·  ${Math.round(best)} dBm through ${walls} wall${walls === 1 ? '' : 's'}`;
+    }
+    document.getElementById('sb-cell').textContent = text;
   }
 
   drawUIOverlay();
 }
 
 function handleMouseUp(e) {
+  if (apDrag) {
+    const { moved } = apDrag;
+    apDrag = null;
+    cv.ui.style.cursor = getCursor();
+    if (moved) { updateAPList(); autoGenerate(); }
+    return;
+  }
   if (state.isPanning) {
     state.isPanning = false;
     cv.ui.style.cursor = getCursor();
@@ -867,6 +983,7 @@ function addWall(p1, p2, typeKey) {
   state.undoStack.push({ type: 'wall', id: wall.id });
   updateStats();
   drawWalls();
+  refreshHeatmap();
 }
 
 function eraseAt(wx, wy) {
@@ -879,6 +996,7 @@ function eraseAt(wx, wy) {
       state.walls.splice(i, 1);
       updateStats();
       drawWalls();
+      refreshHeatmap();
       return;
     }
   }
@@ -907,6 +1025,7 @@ function eraseAt(wx, wy) {
       updateAPStats();
       updateAPList();
       redrawAll();
+      autoGenerate();
       return;
     }
   }
@@ -926,17 +1045,30 @@ function pointToSegmentDist(px, py, x1, y1, x2, y2) {
 // ═══════════════════════════════════════════════════════════════
 
 function startScaleCalibration() {
-  const ft = parseFloat(document.getElementById('scale-dist-ft').value);
-  if (!ft || ft <= 0) { alert('Enter a distance in feet first.'); return; }
-  state.scaleMeasureFt = ft;
   state.scalePoint1 = null;
   state.scalePoint2 = null;
   state.scalePending = true;
   document.getElementById('modal-scale').style.display = 'none';
-  document.getElementById('scale-status').textContent = 'Click the FIRST point on the floor plan.';
   setActiveTool('pan'); // allow pan while calibrating
   cv.ui.style.cursor = 'crosshair';
-  document.getElementById('sb-hint').textContent = 'Scale: click first point…';
+  document.getElementById('sb-hint').textContent = 'Scale: click the first point, then the second';
+}
+
+function cancelScaleCalibration() {
+  state.scalePending = false;
+  state.scalePoint1 = null;
+  state.scalePoint2 = null;
+  document.getElementById('modal-distance').style.display = 'none';
+  document.getElementById('modal-scale').style.display = 'none';
+  drawUIOverlay();
+}
+
+// Both points are down: ask how far apart they really are
+function askScaleDistance() {
+  const input = document.getElementById('scale-dist-ft');
+  input.value = '';
+  document.getElementById('modal-distance').style.display = 'flex';
+  input.focus();
 }
 
 function setScale(pixelsPerFoot, label) {
@@ -959,7 +1091,6 @@ function openScaleDialog() {
   select.disabled = document.getElementById('scale-measure').disabled = !state.pxPerInch;
   document.getElementById('scale-note').textContent = state.pxPerInch ? ''
     : 'Drawing scales need a PDF plan. For an image, use a known dimension below.';
-  document.getElementById('scale-status').textContent = '';
   document.getElementById('modal-scale').style.display = 'flex';
 }
 
@@ -977,15 +1108,17 @@ function formatFeet(feet) {
 }
 
 function finishScaleCalibration() {
+  const ft = parseFloat(document.getElementById('scale-dist-ft').value);
+  if (!ft || ft <= 0) { alert('Enter the distance in feet.'); return; }
   const p1 = state.scalePoint1, p2 = state.scalePoint2;
-  const dist = Math.sqrt((p2.x - p1.x) ** 2 + (p2.y - p1.y) ** 2);
-  if (dist < 1) { state.scalePoint2 = null; return; }
-  setScale(dist / state.scaleMeasureFt, 'from two points');
+  setScale(Math.hypot(p2.x - p1.x, p2.y - p1.y) / ft, 'from two points');
+  document.getElementById('modal-distance').style.display = 'none';
+  document.getElementById('scale-dist-ft').blur();
   state.scalePending = false;
   state.scalePoint1 = null;
   state.scalePoint2 = null;
   cv.ui.style.cursor = getCursor();
-  document.getElementById('sb-hint').textContent = 'Scale set. Use Draw Wall (W) or Enter Reading (M).';
+  document.getElementById('sb-hint').textContent = 'Scale set. Use Enter Reading (M) or Place AP (A).';
   redrawAll();
 }
 
@@ -1110,7 +1243,7 @@ function setActiveTool(tool) {
   state.ruler = null;
   document.querySelectorAll('.tool-btn').forEach(b => b.classList.toggle('active', b.dataset.tool === tool));
   cv.ui.style.cursor = getCursor();
-  document.getElementById('sb-tool').textContent = 'Tool: ' + { pan: 'Pan', wall: 'Draw Wall', measure: 'Enter Reading', erase: 'Erase', placeap: 'Place AP', ruler: 'Measure' }[tool];
+  document.getElementById('sb-tool').textContent = 'Tool: ' + { pan: 'Pan', measure: 'Enter Reading', erase: 'Erase', placeap: 'Place AP', ruler: 'Measure' }[tool];
 
   const hints = {
     pan:     'Click+drag to pan  ·  Scroll to zoom',
@@ -1118,7 +1251,7 @@ function setActiveTool(tool) {
     measure: 'Click a grid square to enter RSSI readings  ·  Enter saves and advances',
     ruler:   'Click two points to measure the distance between them',
     erase:   'Click a wall segment or measurement dot to delete it',
-    placeap: 'Click to place an AP  ·  Click an existing AP to select it  ·  Set Tx power & gain in right panel',
+    placeap: 'Click to place an AP  ·  Drag an AP to move it  ·  Coverage updates by itself',
   };
   document.getElementById('sb-hint').textContent = hints[tool] || '';
 }
@@ -1201,6 +1334,7 @@ function hideAPForm() {
 }
 
 function saveAP() {
+  setTimeout(autoGenerate);
   if (!state.selectedApId) return;
   const ap = state.apPlacements.find(a => a.id === state.selectedApId);
   if (!ap) return;
@@ -1221,6 +1355,7 @@ function saveAP() {
 }
 
 function deleteSelectedAP() {
+  setTimeout(autoGenerate);
   if (!state.selectedApId) return;
   state.apPlacements = state.apPlacements.filter(a => a.id !== state.selectedApId);
   state.selectedApId = null;
@@ -1288,7 +1423,7 @@ function setMode(mode) {
 
   clearHeatmap();
   redrawAll();
-  if (!isSurvey && state.planImg && !state.walls.length) openWallsDialog();
+  if (!isSurvey && state.planImg && !state.perimeter) openWallsDialog();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1310,7 +1445,7 @@ async function pdfToDataUrl(bytes) {
   });
   try {
     const doc = await task.promise;
-    const pageNo = doc.numPages > 1 ? await choosePdfPage(doc.numPages) : 1;
+    const pageNo = doc.numPages > 1 ? await choosePdfPage(doc) : 1;
     if (!pageNo) return null;
     const page = await doc.getPage(pageNo);
     const base = page.getViewport({ scale: 1 });
@@ -1325,22 +1460,47 @@ async function pdfToDataUrl(bytes) {
   }
 }
 
-function choosePdfPage(count) {
+// Shows a thumbnail of every page; resolves to the page clicked, or null
+function choosePdfPage(doc) {
   const modal = document.getElementById('modal-pdf');
-  const input = document.getElementById('pdf-page');
-  document.getElementById('pdf-count').textContent = count;
-  input.max = count;
-  input.value = 1;
+  const grid = document.getElementById('pdf-grid');
+  document.getElementById('pdf-count').textContent = doc.numPages;
+  grid.innerHTML = '';
   modal.style.display = 'flex';
-  input.focus();
+
   return new Promise(resolve => {
+    let open = true;
     const done = page => {
+      open = false;
       modal.style.display = 'none';
-      input.blur();
+      grid.innerHTML = '';
       resolve(page);
     };
-    document.getElementById('pdf-ok').onclick = () => done(Math.min(count, Math.max(1, parseInt(input.value) || 1)));
     document.getElementById('pdf-cancel').onclick = () => done(null);
+
+    const cards = [];
+    for (let n = 1; n <= doc.numPages; n++) {
+      const card = document.createElement('button');
+      card.className = 'pdf-card';
+      card.innerHTML = `<div class="pdf-thumb"></div><span>Page ${n}</span>`;
+      card.onclick = () => done(n);
+      grid.appendChild(card);
+      cards.push(card);
+    }
+
+    // draw the previews one at a time; a page can be picked before they finish
+    (async () => {
+      for (let n = 1; n <= doc.numPages && open; n++) {
+        const page = await doc.getPage(n);
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: 360 / Math.max(base.width, base.height) });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+        cards[n - 1].firstChild.appendChild(canvas);
+      }
+    })().catch(() => {}); // the document closes once a page is chosen
   });
 }
 
@@ -1368,7 +1528,8 @@ async function showFloorPlan(result) {
     clearHeatmap();
     // Provisional scale so the grid shows at once
     state.walls = state.walls.filter(w => !w.auto);
-    state.areaPick = null;
+    state.trace = null;
+    state.perimeter = null;
     state.pxPerInch = result.pxPerInch || null;
     state.ruler = null;
     if (state.pxPerInch) setScale(state.pxPerInch / DEFAULT_SCALE_FT_PER_IN, '1/8" = 1\' (check this)');
@@ -1400,6 +1561,8 @@ async function saveProject() {
     planDataUrl: state.planDataUrl,
     pixelsPerFoot: state.pixelsPerFoot,
     pxPerInch: state.pxPerInch,
+    perimeter: state.perimeter,
+    materials: state.materials,
     scaleLabel: state.scaleLabel,
     gridSizeFt: state.gridSizeFt,
     walls: state.walls,
@@ -1432,6 +1595,9 @@ async function openProject() {
   state.apPlacements = data.apPlacements || [];
   state.pixelsPerFoot = data.pixelsPerFoot || null;
   state.pxPerInch = data.pxPerInch || null;
+  state.perimeter = data.perimeter || null;
+  state.materials = data.materials || state.materials;
+  state.trace = null;
   state.scaleLabel = data.scaleLabel || '';
   state.ruler = null;
   state.gridSizeFt   = data.gridSizeFt || 20;
@@ -1495,25 +1661,6 @@ async function printView() {
 // WALL TYPE LIST
 // ═══════════════════════════════════════════════════════════════
 
-function buildWallTypeList() {
-  const list = document.getElementById('wall-type-list');
-  for (const [key, wt] of Object.entries(WALL_TYPES)) {
-    const div = document.createElement('div');
-    div.className = 'wall-item' + (key === state.activeWallType ? ' selected' : '');
-    div.dataset.key = key;
-    div.innerHTML = `
-      <div class="wall-swatch" style="background:${wt.color}"></div>
-      <span class="wall-name">${wt.label}</span>
-      <span class="wall-attn">${wt.attn5}dB</span>`;
-    div.addEventListener('click', () => {
-      state.activeWallType = key;
-      document.querySelectorAll('.wall-item').forEach(el => el.classList.toggle('selected', el.dataset.key === key));
-      if (state.activeTool !== 'wall') setActiveTool('wall');
-    });
-    list.appendChild(div);
-  }
-}
-
 // ═══════════════════════════════════════════════════════════════
 // KEYBOARD SHORTCUTS
 // ═══════════════════════════════════════════════════════════════
@@ -1522,25 +1669,28 @@ function handleKeyDown(e) {
   const tag = document.activeElement.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') {
     if (document.activeElement.id === 'scale-dist-ft') {
-      if (e.key === 'Enter') startScaleCalibration();
+      if (e.key === 'Enter') finishScaleCalibration();
+      if (e.key === 'Escape') cancelScaleCalibration();
       return;
     }
     if (document.activeElement.id === 'grid-size-input') {
       if (e.key === 'Enter') document.activeElement.blur();
       return;
     }
-    if (document.activeElement.id === 'pdf-page') {
-      if (e.key === 'Enter') document.getElementById('pdf-ok').click();
-      return;
-    }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (state.appMode === 'predictive') saveAP(); else saveMeasurement(); }
     return;
   }
 
+  if (state.trace && (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete')) {
+    e.preventDefault();
+    if (e.key === 'Enter') finishTrace(); else { state.trace.pop(); drawUIOverlay(); }
+    return;
+  }
+
   if (e.key === 'Escape') {
+    state.trace = null;
     state.wallDrawStart = null;
     state.scalePending = false;
-    state.areaPick = null;
     state.selectedCell = null;
     state.selectedMeasId = null;
     hideMeasForm();
@@ -1549,7 +1699,6 @@ function handleKeyDown(e) {
     drawUIOverlay();
   }
   if (e.key === 'v' || e.key === 'V') setActiveTool('pan');
-  if (e.key === 'w' || e.key === 'W') setActiveTool('wall');
   if (e.key === 'm' || e.key === 'M') { if (state.appMode === 'survey') setActiveTool('measure'); }
   if (e.key === 'a' || e.key === 'A') { setActiveTool('placeap'); }
   if (e.key === 'e' || e.key === 'E') setActiveTool('erase');
@@ -1562,7 +1711,7 @@ function handleKeyDown(e) {
         const last = state.undoStack.pop();
         if (last.type === 'wall') {
           state.walls = state.walls.filter(w => w.id !== last.id);
-          updateStats(); drawWalls();
+          updateStats(); drawWalls(); refreshHeatmap();
         }
       }
     }
@@ -1613,34 +1762,87 @@ function closeWallsDialog() {
   document.getElementById('modal-walls').style.display = 'none';
 }
 
-function runWallDetection(area) {
-  const found = detectWalls(state.planImg, area, state.pixelsPerFoot);
-  if (!found.length) { alert('No walls found there. Check the scale, or draw the walls by hand.'); return; }
-  state.walls = state.walls.filter(w => !w.auto); // keep hand-drawn walls
-  for (const f of found) {
-    state.walls.push({
-      id: Date.now() + Math.random(), p1: f.p1, p2: f.p2, auto: true,
-      typeKey: f.exterior ? state.materials.exterior : state.materials.interior,
-    });
+const OUTSIDE_FT = 20; // no colour farther than this outside the exterior walls
+
+function distToOutline(p, outline) {
+  return Math.min(...outline.map((a, i) => {
+    const b = outline[(i + 1) % outline.length];
+    return pointToSegmentDist(p.x, p.y, a.x, a.y, b.x, b.y);
+  }));
+}
+
+function insideOutline(p, outline) {
+  let inside = false;
+  for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+    const a = outline[i], b = outline[j];
+    if ((a.y > p.y) !== (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)) inside = !inside;
   }
+  return inside;
+}
+
+function startTrace() {
+  setActiveTool('pan');
+  state.trace = [];
+  cv.ui.style.cursor = 'crosshair';
+  document.getElementById('sb-hint').textContent =
+    'Click each outside corner of the building  ·  Click the first corner (or press Enter) to finish  ·  Right-click undoes';
+}
+
+// A nearly level or plumb segment is made exactly so
+function squareUp(point) {
+  const last = state.trace[state.trace.length - 1];
+  if (!last) return point;
+  const dx = Math.abs(point.x - last.x), dy = Math.abs(point.y - last.y);
+  if (dy < dx * 0.07) return { x: point.x, y: last.y };
+  if (dx < dy * 0.07) return { x: last.x, y: point.y };
+  return point;
+}
+
+function traceClick(sx, sy) {
+  if (state.trace.length >= 3) {
+    const first = worldToScreen(state.trace[0].x, state.trace[0].y);
+    if (Math.hypot(sx - first.x, sy - first.y) < 12) { finishTrace(); return; }
+  }
+  state.trace.push(squareUp(screenToWorld(sx, sy)));
+  drawUIOverlay();
+}
+
+// Exterior walls come from the traced outline; interior walls are found inside it
+function finishTrace() {
+  if (state.trace.length < 3) { alert('Click at least three corners.'); return; }
+  const outline = state.trace;
+  state.trace = null;
+  state.perimeter = outline;
+  cv.ui.style.cursor = getCursor();
+
+  state.walls = state.walls.filter(w => !w.auto); // keep hand-drawn walls
+  const add = (p1, p2, typeKey, exterior) =>
+    state.walls.push({ id: Date.now() + Math.random(), p1: { ...p1 }, p2: { ...p2 }, typeKey, auto: true, exterior });
+  outline.forEach((p, i) => add(p, outline[(i + 1) % outline.length], state.materials.exterior, true));
+
+  const xs = outline.map(p => p.x), ys = outline.map(p => p.y);
+  const x = Math.max(0, Math.min(...xs)), y = Math.max(0, Math.min(...ys));
+  const area = {
+    x, y,
+    w: Math.min(state.planImg.width, Math.max(...xs)) - x,
+    h: Math.min(state.planImg.height, Math.max(...ys)) - y,
+  };
+  const margin = 1.5 * state.pixelsPerFoot; // the exterior wall's own linework
+  let found = 0;
+  for (const f of detectWalls(state.planImg, area, state.pixelsPerFoot)) {
+    const probes = [0.25, 0.5, 0.75].map(t => ({ x: f.p1.x + (f.p2.x - f.p1.x) * t, y: f.p1.y + (f.p2.y - f.p1.y) * t }));
+    if (probes.filter(p => insideOutline(p, outline) && distToOutline(p, outline) > margin).length < 2) continue;
+    add(f.p1, f.p2, state.materials.interior, false);
+    found++;
+  }
+
   state.undoStack = [];
   clearHeatmap();
   updateStats();
   redrawAll();
-  const outside = found.filter(f => f.exterior).length;
+  autoGenerate();
   document.getElementById('sb-hint').textContent =
-    `Found ${found.length} walls (${outside} exterior)  ·  Check them: Erase (E) or Draw Wall (W) to correct`;
-}
-
-function pickAreaClick(world) {
-  if (!state.areaPick.p1) { state.areaPick.p1 = world; return; }
-  const a = state.areaPick.p1;
-  state.areaPick = null;
-  const x = Math.max(0, Math.min(a.x, world.x)), y = Math.max(0, Math.min(a.y, world.y));
-  const w = Math.min(state.planImg.width, Math.max(a.x, world.x)) - x;
-  const h = Math.min(state.planImg.height, Math.max(a.y, world.y)) - y;
-  drawUIOverlay();
-  if (w > 10 && h > 10) runWallDetection({ x, y, w, h });
+    `${outline.length} exterior walls traced, ${found} interior walls found  ·  Remove any wrong ones with Erase (E)`;
 }
 
 function wireWallsDialog() {
@@ -1652,17 +1854,69 @@ function wireWallsDialog() {
   }
   document.getElementById('btn-detect-walls').addEventListener('click', openWallsDialog);
   document.getElementById('walls-cancel').addEventListener('click', closeWallsDialog);
-  document.getElementById('walls-all').addEventListener('click', () => {
+  document.getElementById('walls-trace').addEventListener('click', () => {
     closeWallsDialog();
-    runWallDetection({ x: 0, y: 0, w: state.planImg.width, h: state.planImg.height });
+    startTrace();
   });
-  document.getElementById('walls-box').addEventListener('click', () => {
-    closeWallsDialog();
-    setActiveTool('pan');
-    state.areaPick = { p1: null };
-    cv.ui.style.cursor = 'crosshair';
-    document.getElementById('sb-hint').textContent = 'Click one corner of the building, then the opposite corner';
-  });
+}
+
+// ═══════════════════════════════════════════════════════════════
+// SCROLL BARS
+// ═══════════════════════════════════════════════════════════════
+
+const SCROLL_AXES = [
+  { id: 'scroll-x', offset: 'offsetX', size: 'width',  pos: 'clientX', start: 'left', length: 'width' },
+  { id: 'scroll-y', offset: 'offsetY', size: 'height', pos: 'clientY', start: 'top',  length: 'height' },
+];
+
+// How far the view can travel: the plan plus half a screen of slack either side
+function scrollRange(axis) {
+  const view = cv.floor[axis.size];
+  const plan = state.planImg[axis.size] * state.zoom;
+  const min = Math.min(0, state[axis.offset] - view / 2);
+  const max = Math.max(view, state[axis.offset] + plan + view / 2);
+  return { view, min, total: max - min };
+}
+
+function updateScrollbars() {
+  for (const axis of SCROLL_AXES) {
+    const bar = document.getElementById(axis.id);
+    bar.style.display = state.planImg ? 'block' : 'none';
+    if (!state.planImg) continue;
+    const { view, min, total } = scrollRange(axis);
+    bar.firstElementChild.style[axis.start] = (-min / total * 100) + '%';
+    bar.firstElementChild.style[axis.length] = (view / total * 100) + '%';
+  }
+}
+
+function wireScrollbars() {
+  for (const axis of SCROLL_AXES) {
+    const bar = document.getElementById(axis.id);
+    bar.addEventListener('mousedown', e => {
+      e.preventDefault();
+      const rect = bar.getBoundingClientRect();
+      const { view, total } = scrollRange(axis);
+      const perPixel = total / rect[axis.length]; // fixed for the whole drag
+      if (e.target === bar) {                     // click on the track pages along
+        const thumb = bar.firstElementChild.getBoundingClientRect();
+        state[axis.offset] -= Math.sign(e[axis.pos] - thumb[axis.start]) * view * 0.8;
+        redrawAll();
+        return;
+      }
+      let last = e[axis.pos];
+      const move = ev => {
+        state[axis.offset] -= (ev[axis.pos] - last) * perPixel;
+        last = ev[axis.pos];
+        redrawAll();
+      };
+      const up = () => {
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('mouseup', up);
+      };
+      window.addEventListener('mousemove', move);
+      window.addEventListener('mouseup', up);
+    });
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1679,7 +1933,7 @@ function wireMenuEvents() {
   api.onMenu('menu:undo',              () => handleKeyDown({ ctrlKey: true, key: 'z', preventDefault: () => {} }));
   api.onMenu('menu:deleteSelected',    () => { if (state.appMode === 'predictive') deleteSelectedAP(); else deleteSelectedMeasurement(); });
   api.onMenu('menu:clearMeasurements', () => { if (confirm('Delete all measurements?')) { state.measurements=[]; updateStats(); updateMeasList(); hideMeasForm(); drawPoints(); }});
-  api.onMenu('menu:clearWalls',        () => { if (confirm('Delete all walls?')) { state.walls=[]; updateStats(); drawWalls(); }});
+  api.onMenu('menu:clearWalls',        () => { if (confirm('Delete all walls?')) { state.walls=[]; state.perimeter=null; updateStats(); drawWalls(); refreshHeatmap(); }});
   api.onMenu('menu:zoomIn',            () => zoomAround(cv.ui.width/2, cv.ui.height/2, 1.2));
   api.onMenu('menu:zoomOut',           () => zoomAround(cv.ui.width/2, cv.ui.height/2, 0.85));
   api.onMenu('menu:fitWindow',         () => { fitPlanToWindow(); redrawAll(); });
@@ -1693,14 +1947,14 @@ function wireMenuEvents() {
 
 document.addEventListener('DOMContentLoaded', () => {
   initCanvases();
-  buildWallTypeList();
   wireWallsDialog();
+  wireScrollbars();
   wireMenuEvents();
 
   // Canvas events
   cv.ui.addEventListener('mousedown',  handleMouseDown);
   cv.ui.addEventListener('mousemove',  handleMouseMove);
-  cv.ui.addEventListener('mouseup',    handleMouseUp);
+  window.addEventListener('mouseup',    handleMouseUp); // a drag can end off the plan
   cv.ui.addEventListener('wheel',      handleWheel, { passive: false });
   cv.ui.addEventListener('contextmenu', e => e.preventDefault());
   cv.ui.style.cursor = 'grab';
@@ -1720,11 +1974,20 @@ document.addEventListener('DOMContentLoaded', () => {
     btn.addEventListener('click', () => setMode(btn.dataset.mode));
   });
 
+  const unifi = document.createElement('optgroup');
+  unifi.label = 'UniFi';
+  for (const model of Object.keys(UNIFI_APS)) unifi.appendChild(new Option(model, 'unifi:' + model));
+  document.getElementById('ap-preset').appendChild(unifi);
+
   // AP panel buttons
   document.getElementById('btn-save-ap').addEventListener('click', saveAP);
   document.getElementById('btn-delete-ap').addEventListener('click', deleteSelectedAP);
   document.getElementById('ap-preset').addEventListener('change', e => {
-    if (e.target.value) applyPreset(e.target.value);
+    if (!e.target.value) return;
+    const model = e.target.value;
+    applyPreset(model);
+    saveAP();                 // picking a model takes effect at once
+    e.target.value = model;
   });
 
   // Band selector
@@ -1764,10 +2027,9 @@ document.addEventListener('DOMContentLoaded', () => {
   DRAWING_SCALES.forEach(([label, ft], i) => scaleSelect.add(new Option(label, i, ft === DEFAULT_SCALE_FT_PER_IN, ft === DEFAULT_SCALE_FT_PER_IN)));
   document.getElementById('scale-measure').addEventListener('click', applyScaleAndMeasure);
   document.getElementById('scale-start').addEventListener('click', startScaleCalibration);
-  document.getElementById('scale-cancel').addEventListener('click', () => {
-    document.getElementById('modal-scale').style.display = 'none';
-    state.scalePending = false;
-  });
+  document.getElementById('scale-cancel').addEventListener('click', cancelScaleCalibration);
+  document.getElementById('distance-cancel').addEventListener('click', cancelScaleCalibration);
+  document.getElementById('distance-ok').addEventListener('click', finishScaleCalibration);
 
   // Shortcuts modal
   document.getElementById('shortcuts-close').addEventListener('click', () => {
